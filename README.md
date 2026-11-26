@@ -17,6 +17,19 @@ Security properties:
 - remember-me evidence is marked only as a persistent_grant and never claims
   possession-factor, MFA or phishing resistance.
 
+## Grant publication
+
+`RememberMeGrantPublisher` publishes immediately when the request has no
+`CredentialTransportState`. When authentication middleware owns a state, the
+publisher queues the grant and its failure compensation there and returns the
+unchanged response. The owning middleware publishes the queue after downstream
+handling.
+
+This preserves the latest explicit grant when a request has already queued a
+remember-me rotation. Issuing a new persistent grant for the restored current
+session does not discard that session's pending publication. Cancellation,
+terminal clear, or failed publication revokes the unpublished persistent grant.
+
 ## Version 2 compatibility
 
 Version 2.0.0 requires `componenta/auth-session-http ^2.0.1`. Its browser
