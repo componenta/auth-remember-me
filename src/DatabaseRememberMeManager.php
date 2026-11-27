@@ -128,6 +128,10 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             return null;
         }
 
+        if ($expiresAt <= $this->now()) {
+            return null;
+        }
+
         return new RememberMeRotation(
             new RememberMeRotationState(
                 subjectId: Uuid::fromString(
@@ -164,7 +168,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             ->run();
 
         if ($affected === 1) {
-            return true;
+            return $rotation->expiresAt > $this->now();
         }
 
         $row = $this->row($rotation->selectorHash);
@@ -174,7 +178,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             && self::stringValue($row, 'subject_uuid')
                 === $rotation->subjectId->toString()
             && self::stringValue($row, 'session_uuid') === $newSession
-            && self::stringValue($row, 'expires_at') > $now;
+            && $this->date(self::stringValue($row, 'expires_at')) > $this->now();
     }
 
     #[\Override]

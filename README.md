@@ -30,6 +30,11 @@ remember-me rotation. Issuing a new persistent grant for the restored current
 session does not discard that session's pending publication. Cancellation,
 terminal clear, or failed publication revokes the unpublished persistent grant.
 
+Rotation and session binding recheck expiry after their writes; an idempotent
+binding retry rechecks it after reading the writer. Rotation preserves the
+original deadline. An expired replacement is never returned, and failed binding
+uses the existing session publication compensation.
+
 ## Version 3 compatibility
 
 Version 3 requires `componenta/auth ^4.0.0`, `componenta/auth-http ^2.0.0`,
