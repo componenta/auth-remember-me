@@ -1,6 +1,6 @@
 # Componenta Auth Remember Me
 
-Rotating persistent convenience grants for Componenta Auth 3.
+Rotating persistent convenience grants for Componenta Auth 4.
 
 Remember-me is deliberately separate from the active authentication session.
 A valid remember grant proves possession of a persistent browser credential,
@@ -30,10 +30,11 @@ remember-me rotation. Issuing a new persistent grant for the restored current
 session does not discard that session's pending publication. Cancellation,
 terminal clear, or failed publication revokes the unpublished persistent grant.
 
-## Version 2 compatibility
+## Version 3 compatibility
 
-Version 2.0.0 requires `componenta/auth-session-http ^2.0.1`. Its browser
-security contract uses `componenta/http-csrf-middleware ^3.0`, which validates
+Version 3 requires `componenta/auth ^4.0.0`, `componenta/auth-http ^2.0.0`,
+`componenta/auth-session ^2.0.0` and `componenta/auth-session-http ^3.0.0`.
+Its browser security contract uses `componenta/http-csrf-middleware ^4.0.0`, which validates
 Origin/Referer on unsafe requests and rejects missing origin metadata by
 default. Upgrade the session HTTP and CSRF packages together; do not disable
 origin validation to preserve older clients.
