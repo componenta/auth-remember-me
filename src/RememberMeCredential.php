@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\Auth\RememberMe;
 
+use Componenta\Stdlib\RandomToken;
+
 final readonly class RememberMeCredential implements \JsonSerializable
 {
     private const int SELECTOR_BYTES = 16;
@@ -16,8 +18,8 @@ final readonly class RememberMeCredential implements \JsonSerializable
         private string $validator,
     ) {
         if (
-            preg_match('/\A[A-Za-z0-9_-]{22}\z/D', $this->selector) !== 1
-            || preg_match('/\A[A-Za-z0-9_-]{43}\z/D', $this->validator) !== 1
+            !RandomToken::matchesBase64Url($this->selector, self::SELECTOR_BYTES)
+            || !RandomToken::matchesBase64Url($this->validator, self::VALIDATOR_BYTES)
         ) {
             throw new \InvalidArgumentException(
                 'Remember-me credential is invalid.',
@@ -28,8 +30,8 @@ final readonly class RememberMeCredential implements \JsonSerializable
     public static function generate(): self
     {
         return new self(
-            self::encode(random_bytes(self::SELECTOR_BYTES)),
-            self::encode(random_bytes(self::VALIDATOR_BYTES)),
+            RandomToken::generateBase64Url(self::SELECTOR_BYTES),
+            RandomToken::generateBase64Url(self::VALIDATOR_BYTES),
         );
     }
 
@@ -52,7 +54,7 @@ final readonly class RememberMeCredential implements \JsonSerializable
     {
         return new self(
             $this->selector,
-            self::encode(random_bytes(self::VALIDATOR_BYTES)),
+            RandomToken::generateBase64Url(self::VALIDATOR_BYTES),
         );
     }
 
@@ -85,8 +87,4 @@ final readonly class RememberMeCredential implements \JsonSerializable
         return $this->__debugInfo();
     }
 
-    private static function encode(string $bytes): string
-    {
-        return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
-    }
 }
