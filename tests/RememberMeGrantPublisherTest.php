@@ -78,51 +78,59 @@ final class RememberMeGrantPublisherTest extends TestCase
         self::assertInstanceOf(RememberMeRotation::class, $remember->rotate($grant->credential));
     }
 
-    /** @return iterable<string, array{bool, bool}> */
+    /** @return iterable<string, array{bool, string}> */
     public static function publicationFailures(): iterable
     {
-        yield 'immediate cookie write' => [false, false];
-        yield 'immediate response headers' => [false, true];
-        yield 'deferred cookie write' => [true, false];
-        yield 'deferred response headers' => [true, true];
+        foreach ([false, true] as $deferred) {
+            foreach (['read-cookie-fields', 'write-cookie-field', 'cache-header'] as $stage) {
+                yield ($deferred ? 'deferred ' : 'immediate ') . $stage => [$deferred, $stage];
+            }
+        }
     }
 
     #[DataProvider('publicationFailures')]
-    public function testFailedPublicationRevokesTheUnpublishedGrant(bool $deferred, bool $headers): void
+    public function testFailedPublicationRevokesTheUnpublishedGrant(bool $deferred, string $stage): void
     {
         [$remember, $transport] = self::services();
         $grant = self::grant($remember, 600);
         $failure = new RuntimeException('Publication failed.');
-        $response = $this->createMock(ResponseInterface::class);
-        if ($headers) {
-            $response->method('getHeader')->willReturn([]);
-            $response->method('withoutHeader')->willReturnSelf();
-            $response->method('withAddedHeader')->willReturnSelf();
-            $response->expects(self::once())->method('withHeader')->willThrowException($failure);
+        $response = $this->createStub(ResponseInterface::class);
+        if ($stage === 'read-cookie-fields') {
+            $response->method('getHeader')->willThrowException($failure);
         } else {
-            $response->expects(self::once())->method('getHeader')->willThrowException($failure);
+            $response->method('getHeader')->willReturn([]);
+            $response->method('withHeader')->willReturnCallback(
+                static function (string $name, mixed $value) use ($stage, $failure, $response): ResponseInterface {
+                    if ($name === ($stage === 'write-cookie-field' ? 'Set-Cookie' : 'Cache-Control')) {
+                        throw $failure;
+                    }
+                    return $response;
+                },
+            );
         }
         $state = $deferred ? new CredentialTransportState() : null;
         $request = self::request($state);
         $publisher = new RememberMeGrantPublisher($remember, $transport);
 
-        if ($state !== null) {
-            $pending = $publisher->publish($request, $response, $grant);
-            self::assertSame($response, $pending);
-            $this->expectExceptionObject($failure);
-            try {
+        try {
+            if ($state !== null) {
+                $pending = $publisher->publish($request, $response, $grant);
+                self::assertSame($response, $pending);
                 $state->apply($request, $pending);
-            } finally {
-                self::assertNull($remember->rotate($grant->credential));
-            }
-        } else {
-            $this->expectExceptionObject($failure);
-            try {
+            } else {
                 $publisher->publish($request, $response, $grant);
-            } finally {
-                self::assertNull($remember->rotate($grant->credential));
+            }
+            self::fail('A failed publication must not succeed.');
+        } catch (RuntimeException $observed) {
+            if ($stage === 'cache-header') {
+                self::assertSame($failure, $observed);
+            } else {
+                self::assertInstanceOf(\Componenta\Auth\Http\Exception\TransportException::class, $observed);
+                self::assertSame('Could not publish authentication cookie.', $observed->getMessage());
+                self::assertNull($observed->getPrevious());
             }
         }
+        self::assertNull($remember->rotate($grant->credential));
     }
 
     /** @return iterable<string, array{bool}> */
