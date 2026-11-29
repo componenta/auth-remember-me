@@ -47,3 +47,7 @@ origin validation to preserve older clients.
 See [the changelog](CHANGELOG.md) for migration details. Session issuance
 continues to use the shared Componenta Auth session APIs; this package does
 not create an independent session or CSRF stack.
+
+### Cookie transport
+
+The remember-me transport uses componenta/http-cookie. Original Cookie fields take precedence over parsed parameters; malformed fields and duplicate credential names are rejected rather than falling back to parsed parameters. The transport decodes wire values once and enforces the shared configurable CookieHeaderLimits. It issues a host-only Secure, HttpOnly cookie with Path=/ and the configured SameSite policy. Conflicting response scopes or unclassifiable Set-Cookie fields raise TransportException; unrelated classifiable fields are retained. Expiry is calculated with the injected PSR-20 clock.

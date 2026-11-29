@@ -37,4 +37,78 @@ final class RememberMeCookieTransportTest extends TestCase
         self::assertStringContainsString('Max-Age=2592000', $cookie);
         self::assertStringNotContainsString('Domain=', $cookie);
     }
+
+    public function testWireCookieIsAuthoritativeAndDecodedExactlyOnce(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $credential = RememberMeCredential::generate();
+        $other = RememberMeCredential::generate();
+        $request = (new ServerRequest('GET', '/'))->withCookieParams([
+            $transport->name => $other->toString(),
+        ]);
+        self::assertSame($other->toString(), $transport->extract($request)->credential->toString());
+        $wire = str_replace('.', '%2E', $credential->toString());
+        $request = $request->withHeader('Cookie', $transport->name . '=' . $wire);
+        self::assertSame($credential->toString(), $transport->extract($request)->credential->toString());
+        self::assertNull($transport->extract($request->withHeader('Cookie', 'other=x')));
+    }
+
+    public function testAmbiguousWireCookieDoesNotFallBackToParameters(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $value = RememberMeCredential::generate()->toString();
+        $request = (new ServerRequest('GET', '/'))->withCookieParams([$transport->name => $value])
+            ->withHeader('Cookie', [$transport->name . '=' . $value, $transport->name . '=' . $value]);
+
+        $this->expectException(\Componenta\Auth\Http\Exception\InvalidPayloadException::class);
+        $transport->extract($request);
+    }
+
+    public function testMalformedWireCookieDoesNotFallBackToParameters(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $value = RememberMeCredential::generate()->toString();
+        $request = (new ServerRequest('GET', '/'))->withCookieParams([$transport->name => $value])
+            ->withHeader('Cookie', $transport->name . '=' . str_replace('.', '%252E', $value));
+
+        $this->expectException(\Componenta\Auth\Http\Exception\InvalidPayloadException::class);
+        $transport->extract($request);
+    }
+
+    public function testRemovalAndExpiredGrantReplaceOnlyMatchingCookie(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'), sameSite: 'strict');
+        $request = new ServerRequest('GET', '/');
+        $unrelated = 'other=1; Path=/; Secure';
+        $response = (new Response())->withHeader('Set-Cookie', [
+            $unrelated, $transport->name . '=old; Path=/; Secure; HttpOnly',
+        ]);
+        $removed = $transport->remove($request, $response)->getHeader('Set-Cookie');
+        $expired = $transport->store($request, $response, new RememberMeCookieGrant(
+            RememberMeCredential::generate(), new DateTimeImmutable('2030-01-01T00:00:00Z'),
+        ))->getHeader('Set-Cookie');
+        self::assertSame($removed, $expired);
+        self::assertCount(2, $removed);
+        self::assertContains($unrelated, $removed);
+        $deletion = implode("\n", $removed);
+        self::assertStringContainsString('Max-Age=0', $deletion);
+        self::assertStringContainsString('SameSite=Strict', $deletion);
+        self::assertStringContainsString('Expires=Thu, 01 Jan 1970 00:00:00 GMT', $deletion);
+    }
+
+    public function testConflictingCredentialScopeIsRejected(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $response = (new Response())->withHeader('Set-Cookie', $transport->name . '=old; Path=/other; Secure');
+        $this->expectException(\Componenta\Auth\Http\Exception\TransportException::class);
+        $transport->remove(new ServerRequest('GET', '/'), $response);
+    }
+
+    public function testInvalidParsedCookieIsRejected(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $request = (new ServerRequest('GET', '/'))->withCookieParams([$transport->name => ['invalid']]);
+        $this->expectException(\Componenta\Auth\Http\Exception\InvalidPayloadException::class);
+        $transport->extract($request);
+    }
 }

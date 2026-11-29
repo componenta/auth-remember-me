@@ -8,6 +8,7 @@
         "componenta/auth-http": "^2.0.0",
         "componenta/auth-session": "^2.0.0",
         "componenta/auth-session-http": "^3.0.0",
+        "componenta/http-cookie": "^1.0",
         "componenta/identity": "^1.1.1",
         "componenta/random-token": "^1.0",
         "cycle/database": "^2.22",
