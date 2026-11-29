@@ -96,8 +96,8 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
         try {
             $transportState->onDiscard(
                 function () use ($grant): void {
-                    $this->sessions->revoke(
-                        $grant->session->uuid,
+                    $this->sessions->revokeGrant(
+                        $grant,
                         RevocationReason::SecurityEvent,
                     );
                 },

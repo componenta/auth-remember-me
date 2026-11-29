@@ -146,7 +146,7 @@ final class RememberMeSecurityTest extends TestCase
         self::assertTrue($transportState->empty);
         $transportState->discardQueued();
         self::assertCount(1, $sessions->revoked);
-        self::assertTrue($sessions->revoked[0]->equals($sessionId));
+        self::assertSame($grant, $sessions->revoked[0]);
     }
 
     /** @return iterable<string, array{string}> */
@@ -174,8 +174,9 @@ final class RememberMeSecurityTest extends TestCase
         $failure = new \RuntimeException('Synthetic restoration failure.');
         $sessions = $this->createMock(AuthSessionManagerInterface::class);
         $sessions->expects(self::once())->method('create')->willReturn($grant);
-        $revoke = $sessions->expects(self::once())->method('revoke')
-            ->with($sessionId, RevocationReason::SecurityEvent);
+        $sessions->expects(self::never())->method('revoke');
+        $revoke = $sessions->expects(self::once())->method('revokeGrant')
+            ->with($grant, RevocationReason::SecurityEvent);
         if ($mode === 'revoke-failure') {
             $revoke->willThrowException($failure);
         }
@@ -292,7 +293,7 @@ final readonly class RememberMeIdentityFixture implements IdentityInterface
 final class RememberMeSessionManagerFixture implements
     AuthSessionManagerInterface
 {
-    /** @var list<UuidInterface> */
+    /** @var list<AuthSessionGrant> */
     public array $revoked = [];
 
     public function __construct(private AuthSessionGrant $grant) {}
@@ -326,7 +327,12 @@ final class RememberMeSessionManagerFixture implements
         UuidInterface $sessionId,
         RevocationReason $reason,
     ): void {
-        $this->revoked[] = $sessionId;
+        throw new \LogicException('Restoration must not revoke an entire session.');
+    }
+
+    public function revokeGrant(AuthSessionGrant $grant, RevocationReason $reason): void
+    {
+        $this->revoked[] = $grant;
     }
 
     public function revokePresentedCredential(
