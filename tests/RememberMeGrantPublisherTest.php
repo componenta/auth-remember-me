@@ -166,6 +166,23 @@ final class RememberMeGrantPublisherTest extends TestCase
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
     }
 
+    public function testDiscardingAnOutdatedPublicationDoesNotRevokeItsSuccessor(): void
+    {
+        [$remember, $transport] = self::services();
+        $grant = self::grant($remember, 600);
+        $state = new CredentialTransportState();
+        $request = self::request($state);
+        $pending = (new RememberMeGrantPublisher($remember, $transport))
+            ->publish($request, new Response(204), $grant);
+
+        $rotation = $remember->rotate($grant->credential);
+        self::assertInstanceOf(RememberMeRotation::class, $rotation);
+        $state->discardQueued(terminal: true);
+
+        self::assertSame('', $state->apply($request, $pending)->getHeaderLine('Set-Cookie'));
+        self::assertInstanceOf(RememberMeRotation::class, $remember->rotate($rotation->successorCredential));
+    }
+
     public function testOwnerDiscardRevokesTheUnpublishedGrant(): void
     {
         [$remember, $transport] = self::services();
@@ -187,8 +204,8 @@ final class RememberMeGrantPublisherTest extends TestCase
         $grant = self::grant($databaseRemember, 600);
         $remember = $this->createMock(RememberMeManagerInterface::class);
         $failure = new RuntimeException('Compensation failed.');
-        $remember->expects(self::once())->method('revokeCredential')
-            ->with($grant->credential)->willThrowException($failure);
+        $remember->expects(self::once())->method('revokeGrant')
+            ->with($grant)->willThrowException($failure);
         $state = new CredentialTransportState();
         $state->clear($transport);
 

@@ -390,6 +390,11 @@ final class ThrowingBindRememberMeManagerFixture implements
         throw new \RuntimeException('bind failed');
     }
 
+    public function revokeGrant(\Componenta\Auth\RememberMe\RememberMeGrant $grant): void
+    {
+        throw new \LogicException('Unexpected grant compensation.');
+    }
+
     public function revokeRotation(RememberMeRotationState $rotation): void {}
 
     public function revokeCredential(RememberMeCredential $credential): void {}

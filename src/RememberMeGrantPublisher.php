@@ -41,14 +41,14 @@ final readonly class RememberMeGrantPublisher
                 );
             }
         } catch (\Throwable $exception) {
-            $this->remember->revokeCredential($grant->credential);
+            $this->remember->revokeGrant($grant);
             throw $exception;
         }
 
         // An already cleared state runs this callback synchronously. Ownership
         // is transferred here, so a failing callback must not be retried above.
         $state->onDiscard(function () use ($grant): void {
-            $this->remember->revokeCredential($grant->credential);
+            $this->remember->revokeGrant($grant);
         });
         $state->queue($this->transport, new RememberMeCookieGrant(
             $grant->credential,

@@ -204,6 +204,11 @@ final class LogoutRememberMeManagerFixture implements
         return false;
     }
 
+    public function revokeGrant(RememberMeGrant $grant): void
+    {
+        throw new \LogicException('Unexpected grant compensation.');
+    }
+
     public function revokeRotation(RememberMeRotationState $rotation): void {}
 
     public function revokeCredential(RememberMeCredential $credential): void

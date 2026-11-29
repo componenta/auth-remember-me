@@ -24,6 +24,10 @@ interface RememberMeManagerInterface
         UuidInterface $newSessionId,
     ): bool;
 
+    /** Compensates only the matching, initially issued persistent grant. */
+    public function revokeGrant(#[\SensitiveParameter] RememberMeGrant $grant): void;
+
+    /** Compensates only the matching rotation generation and subject. */
     public function revokeRotation(RememberMeRotationState $rotation): void;
 
     /** Revoke this stable grant, including successors of the presented bearer. */

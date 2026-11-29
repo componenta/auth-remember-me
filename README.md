@@ -82,3 +82,11 @@ Restoration checks that the request identity owns the rotation and that the
 request transport is not already terminally cleared. Invalid contexts revoke
 the rotation and discard pending publication before raising a configuration
 error; a recovered downstream error cannot publish the rejected credential.
+
+Compensation of an unpublished initial Remember Me grant uses `revokeGrant()`.
+The storage matches the initial generation, selector, verifier, subject and
+session in one conditional deletion. Rotation compensation also matches its
+subject and generation, and remains valid after binding the rotation to a
+new session. Explicit logout retains `revokeCredential()` for revocation of
+the stable grant and its successors. Custom managers must implement the new
+compensation method for the upcoming major version.

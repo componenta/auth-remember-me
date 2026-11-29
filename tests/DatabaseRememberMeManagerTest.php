@@ -6,6 +6,8 @@ namespace Componenta\Auth\RememberMe\Tests;
 
 use Componenta\Auth\RememberMe\DatabaseRememberMeManager;
 use Componenta\Auth\RememberMe\RememberMeCompromise;
+use Componenta\Auth\RememberMe\RememberMeGrant;
+use Componenta\Auth\RememberMe\RememberMeRotationState;
 use Componenta\Auth\RememberMe\RememberMeRotation;
 use Componenta\Auth\RememberMe\Tests\Support\SqliteDatabaseFixture;
 use Componenta\Clock\FrozenClock;
@@ -104,6 +106,43 @@ final class DatabaseRememberMeManagerTest extends TestCase
         $rotation = $manager->rotate($grant->credential);
         self::assertInstanceOf(RememberMeRotation::class, $rotation);
         self::assertSame('2030-01-01 00:05:00.100000', $rotation->state->expiresAt->format('Y-m-d H:i:s.u'));
+    }
+
+    public function testGrantCompensationMatchesSubjectSessionBearerAndGeneration(): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $manager = new DatabaseRememberMeManager($database, new FrozenClock('2030-01-01T00:00:00Z', 'UTC'));
+        $subject = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abc');
+        $session = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abd');
+        $other = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abe');
+        $grant = $manager->create($subject, $session);
+
+        foreach ([
+            new RememberMeGrant($other, $session, $grant->credential, $grant->expiresAt),
+            new RememberMeGrant($subject, $other, $grant->credential, $grant->expiresAt),
+            new RememberMeGrant($subject, $session, $grant->credential->successor(), $grant->expiresAt),
+        ] as $mismatched) {
+            $manager->revokeGrant($mismatched);
+            self::assertSame(1, $database->select()->from('auth_remember_me_grants')->count());
+        }
+
+        $rotation = $manager->rotate($grant->credential);
+        self::assertInstanceOf(RememberMeRotation::class, $rotation);
+        $manager->revokeGrant($grant);
+        $manager->revokeRotation(new RememberMeRotationState(
+            $other, $rotation->state->previousSessionId, $rotation->state->selectorHash,
+            $rotation->state->generation, $rotation->state->expiresAt,
+        ));
+        self::assertSame(1, $database->select()->from('auth_remember_me_grants')->count());
+        self::assertTrue($manager->bindRotation($rotation->state, $other));
+        $manager->revokeRotation($rotation->state);
+        self::assertSame(0, $database->select()->from('auth_remember_me_grants')->count());
+
+        $fresh = $manager->create($subject, $session);
+        $manager->revokeGrant($fresh);
+        $manager->revokeGrant($fresh);
+        self::assertNull($manager->rotate($fresh->credential));
     }
 
     private static function requireSqlite(): void

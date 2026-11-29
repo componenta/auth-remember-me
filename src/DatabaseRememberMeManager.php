@@ -182,10 +182,23 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
     }
 
     #[\Override]
+    public function revokeGrant(#[\SensitiveParameter] RememberMeGrant $grant): void
+    {
+        $this->database->delete($this->table)
+            ->where('selector_hash', self::selectorHash($grant->credential))
+            ->where('verifier_hash', self::verifierHash($grant->credential))
+            ->where('subject_uuid', $grant->subjectId->toString())
+            ->where('session_uuid', $grant->sessionId->toString())
+            ->where('generation', 1)
+            ->run();
+    }
+
+    #[\Override]
     public function revokeRotation(RememberMeRotationState $rotation): void
     {
         $this->database->delete($this->table)
             ->where('selector_hash', $rotation->selectorHash)
+            ->where('subject_uuid', $rotation->subjectId->toString())
             ->where('generation', $rotation->generation)
             ->run();
     }
