@@ -90,3 +90,8 @@ subject and generation, and remains valid after binding the rotation to a
 new session. Explicit logout retains `revokeCredential()` for revocation of
 the stable grant and its successors. Custom managers must implement the new
 compensation method for the upcoming major version.
+
+Before the restored session is exposed to the application, the middleware
+checks the issued grant's subject, completes the rotation binding, and verifies
+that the grant is still current. A failed or stale binding, a stale session, or
+terminal cancellation must not leave an authenticated request or queued cookie.

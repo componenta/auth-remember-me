@@ -113,7 +113,19 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
                 },
             );
 
-            if (!$this->remember->bindRotation($rotation, $grant->session->uuid)) {
+            // The session manager is an extensibility boundary. A foreign grant
+            // must never be bound to the remembered subject.
+            if (!$grant->session->subjectId->equals($rotation->subjectId)) {
+                throw new \LogicException('Remember-me session grant belongs to another subject.');
+            }
+
+            if (
+                $transportState->cleared
+                || !$this->remember->bindRotation($rotation, $grant->session->uuid)
+                || $transportState->cleared
+                || !$this->sessions->isGrantCurrent($grant)
+                || $transportState->cleared
+            ) {
                 // The registered callback is the sole owner of session revocation.
                 $transportState->discardQueued(terminal: true);
 

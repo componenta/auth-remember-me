@@ -157,6 +157,10 @@ final class RememberMeSecurityTest extends TestCase
         yield 'session revocation failure' => ['revoke-failure'];
         yield 'reentrant compensation' => ['late-registration'];
         yield 'downstream failure' => ['downstream'];
+        yield 'stale grant after binding' => ['stale'];
+        yield 'grant currency check failure' => ['currency-throws'];
+        yield 'foreign issued grant' => ['foreign-grant'];
+        yield 'terminal cancellation during binding' => ['cleared-during-binding'];
     }
 
     #[DataProvider('restorationFailures')]
@@ -165,7 +169,11 @@ final class RememberMeSecurityTest extends TestCase
         $subject = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abc');
         $sessionId = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abe');
         $identity = new RememberMeIdentityFixture($subject);
-        $grant = self::grant($subject, $sessionId, new AuthenticationEvidence(['remember_me'], ['persistent_grant']));
+        $grant = self::grant(
+            $mode === 'foreign-grant' ? Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abf') : $subject,
+            $sessionId,
+            new AuthenticationEvidence(['remember_me'], ['persistent_grant']),
+        );
         $rotation = new RememberMeRotationState(
             $subject,
             Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abd'),
@@ -180,12 +188,32 @@ final class RememberMeSecurityTest extends TestCase
         if ($mode === 'revoke-failure') {
             $revoke->willThrowException($failure);
         }
+        $currency = $sessions->expects(in_array($mode, ['downstream', 'stale', 'currency-throws'], true) ? self::once() : self::never())
+            ->method('isGrantCurrent')->with($grant);
+        if ($mode === 'currency-throws') {
+            $currency->willThrowException($failure);
+        } else {
+            $currency->willReturn($mode === 'downstream');
+        }
         $remember = $this->createMock(RememberMeManagerInterface::class);
-        $bind = $remember->expects(self::once())->method('bindRotation')->with($rotation, $sessionId);
+        $state = new CredentialTransportState();
+        $storage = $this->createMock(PayloadStorageInterface::class);
+        $storage->expects(self::never())->method('store');
+        $storage->expects($mode === 'cleared-during-binding' ? self::once() : self::never())
+            ->method('remove')->willReturnCallback(
+                static fn(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface => $response,
+            );
+        $bind = $remember->expects($mode === 'foreign-grant' ? self::never() : self::once())
+            ->method('bindRotation')->with($rotation, $sessionId);
         if ($mode === 'bind-throws') {
             $bind->willThrowException($failure);
+        } elseif ($mode === 'cleared-during-binding') {
+            $bind->willReturnCallback(static function () use ($state, $storage): bool {
+                $state->clear($storage);
+                return true;
+            });
         } else {
-            $bind->willReturn($mode === 'downstream');
+            $bind->willReturn(in_array($mode, ['downstream', 'stale', 'currency-throws'], true));
         }
         $remember->expects(self::once())->method('revokeRotation')->with($rotation);
 
@@ -198,9 +226,6 @@ final class RememberMeSecurityTest extends TestCase
             new FixedRememberMePolicyProviderFixture(new AuthSessionPolicy(1800, 28800)),
             new \Componenta\Auth\AuthenticationAdmission($provider, $guard),
         );
-        $state = new CredentialTransportState();
-        $storage = $this->createMock(PayloadStorageInterface::class);
-        $storage->expects(self::never())->method('store');
         $state->queue($storage, new \stdClass());
         $lateDiscarded = 0;
         $state->onDiscard(static function () use ($remember, $rotation, $state, $storage, $mode, &$lateDiscarded): void {
@@ -218,7 +243,7 @@ final class RememberMeSecurityTest extends TestCase
             ->withAttribute(CredentialTransportState::class, $state)
             ->withAttribute(RememberMeRotationState::class, $rotation);
         $handler = $this->createMock(RequestHandlerInterface::class);
-        $denied = in_array($mode, ['bind-false', 'late-registration'], true);
+        $denied = in_array($mode, ['bind-false', 'late-registration', 'stale', 'cleared-during-binding'], true);
         if ($denied) {
             $handler->expects(self::once())->method('handle')->willReturnCallback(
                 static function (ServerRequestInterface $request): ResponseInterface {
@@ -242,19 +267,27 @@ final class RememberMeSecurityTest extends TestCase
         $observed = null;
         try {
             $response = $middleware->process($request, $handler);
-        } catch (\RuntimeException $exception) {
+        } catch (\RuntimeException|\LogicException $exception) {
             $observed = $exception;
         }
 
         if ($denied) {
             self::assertNull($observed);
             self::assertSame(401, $response?->getStatusCode());
+        } elseif ($mode === 'foreign-grant') {
+            self::assertInstanceOf(\LogicException::class, $observed);
+            self::assertSame('Remember-me session grant belongs to another subject.', $observed->getMessage());
+            self::assertNull($response);
         } else {
             self::assertSame($failure, $observed);
             self::assertNull($response);
         }
         self::assertSame($mode === 'late-registration' ? 1 : 0, $lateDiscarded);
-        self::assertTrue($state->empty);
+        if ($mode === 'cleared-during-binding') {
+            self::assertTrue($state->cleared);
+        } else {
+            self::assertTrue($state->empty);
+        }
         // Simulate an outer error handler returning a response to the owner.
         $published = $state->apply($request, $response ?? new Response(500));
         self::assertFalse($published->hasHeader('Set-Cookie'));
