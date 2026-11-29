@@ -4,15 +4,11 @@ declare(strict_types=1);
 
 namespace Componenta\Auth\RememberMe;
 
+use Componenta\Auth\Http\CredentialCookie;
 use Componenta\Auth\Http\Exception\InvalidPayloadException;
 use Componenta\Auth\Http\Exception\TransportException;
 use Componenta\Auth\Http\TransportInterface;
-use Componenta\Http\Cookie\Cookie;
-use Componenta\Http\Cookie\CookieDefinition;
 use Componenta\Http\Cookie\CookieHeaderLimits;
-use Componenta\Http\Cookie\Psr7\ResponseCookies;
-use Componenta\Http\Cookie\Psr7\ServerRequestCookies;
-use Componenta\Http\Cookie\SameSite;
 use Psr\Clock\ClockInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -21,21 +17,16 @@ final readonly class RememberMeCookieTransport implements TransportInterface
 {
     public string $sameSite;
 
-    private CookieDefinition $definition;
+    private CredentialCookie $cookie;
 
     public function __construct(
         private ClockInterface $clock,
         public string $name = '__Host-auth_remember',
         string $sameSite = 'Lax',
-        private CookieHeaderLimits $limits = new CookieHeaderLimits(),
+        CookieHeaderLimits $limits = new CookieHeaderLimits(),
     ) {
-        if (!str_starts_with($this->name, '__Host-')) {
-            throw new \InvalidArgumentException('Remember-me cookie must use a __Host- name.');
-        }
-
-        $policy = SameSite::fromString($sameSite);
-        $this->definition = new CookieDefinition($this->name, sameSite: $policy);
-        $this->sameSite = $policy->value;
+        $this->cookie = new CredentialCookie($this->name, $sameSite, $limits);
+        $this->sameSite = $this->cookie->sameSite->value;
     }
 
     #[\Override]
@@ -43,12 +34,12 @@ final readonly class RememberMeCookieTransport implements TransportInterface
         #[\SensitiveParameter]
         ServerRequestInterface $request,
     ): ?object {
-        try {
-            $value = ServerRequestCookies::get($request, $this->name, $this->limits);
-            if ($value === null) {
-                return null;
-            }
+        $value = $this->cookie->extract($request);
+        if ($value === null) {
+            return null;
+        }
 
+        try {
             return new RememberMePresentedCredential(RememberMeCredential::fromString($value));
         } catch (\InvalidArgumentException) {
             throw InvalidPayloadException::invalidField($this->name);
@@ -83,13 +74,7 @@ final readonly class RememberMeCookieTransport implements TransportInterface
         }
         $maxAge = $expires - $now;
 
-        try {
-            $cookie = $this->definition->create($payload->credential->toString(), $expires, $maxAge);
-        } catch (\InvalidArgumentException) {
-            throw new TransportException('Invalid remember-me cookie lifetime or value.');
-        }
-
-        return $this->replaceCookie($response, $cookie);
+        return $this->cookie->store($response, $payload->credential->toString(), $expires, $maxAge);
     }
 
     #[\Override]
@@ -99,19 +84,7 @@ final readonly class RememberMeCookieTransport implements TransportInterface
         #[\SensitiveParameter]
         ResponseInterface $response,
     ): ResponseInterface {
-        return $this->replaceCookie($response, $this->definition->expire());
+        return $this->cookie->remove($response);
     }
 
-    private function replaceCookie(
-        #[\SensitiveParameter]
-        ResponseInterface $response,
-        #[\SensitiveParameter]
-        Cookie $cookie,
-    ): ResponseInterface {
-        try {
-            return ResponseCookies::setExclusive($response, $cookie);
-        } catch (\InvalidArgumentException) {
-            throw new TransportException('Conflicting or malformed response cookie fields.');
-        }
-    }
 }
