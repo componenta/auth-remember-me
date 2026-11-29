@@ -71,7 +71,7 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
                 $this->remember->revokeRotation($rotation);
             } finally {
                 // Never publish a queued successor even when revocation fails.
-                $transportState->discardQueued();
+                $transportState->discardQueued(terminal: true);
             }
 
             throw $exception;
@@ -82,7 +82,7 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
                 $this->remember->revokeRotation($rotation);
             } finally {
                 // Never publish a queued successor even when revocation fails.
-                $transportState->discardQueued();
+                $transportState->discardQueued(terminal: true);
             }
 
             return $handler->handle($request
@@ -93,48 +93,52 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
                 ->withAttribute(DeniedReasonInterface::class, $grant));
         }
 
-        $transportState->onDiscard(
-            function () use ($grant): void {
-                $this->sessions->revoke(
-                    $grant->session->uuid,
-                    RevocationReason::SecurityEvent,
-                );
-            },
-        );
-
-        if (!$this->remember->bindRotation($rotation, $grant->session->uuid)) {
-            $this->sessions->revoke(
-                $grant->session->uuid,
-                RevocationReason::SecurityEvent,
+        try {
+            $transportState->onDiscard(
+                function () use ($grant): void {
+                    $this->sessions->revoke(
+                        $grant->session->uuid,
+                        RevocationReason::SecurityEvent,
+                    );
+                },
             );
-            $transportState->discardQueued();
 
+            if (!$this->remember->bindRotation($rotation, $grant->session->uuid)) {
+                // The registered callback is the sole owner of session revocation.
+                $transportState->discardQueued(terminal: true);
+
+                $request = $request
+                    ->withoutAttribute(IdentityInterface::class)
+                    ->withoutAttribute(AuthSession::class)
+                    ->withoutAttribute(AuthenticationStateInterface::class)
+                    ->withoutAttribute(RememberMeRotationState::class)
+                    ->withAttribute(
+                        DeniedReasonInterface::class,
+                        new InvalidCredentials(),
+                    );
+
+                return $handler->handle($request);
+            }
+
+            $transportState->register($this->sessionCookies);
+            $transportState->queue(
+                $this->sessionCookies,
+                new SessionCredentialPayload($grant->credential),
+            );
             $request = $request
-                ->withoutAttribute(IdentityInterface::class)
                 ->withoutAttribute(AuthenticationStateInterface::class)
                 ->withoutAttribute(RememberMeRotationState::class)
                 ->withAttribute(
-                    DeniedReasonInterface::class,
-                    new InvalidCredentials(),
-                );
+                    AuthenticationStateInterface::class,
+                    $grant->session,
+                )
+                ->withAttribute(AuthSession::class, $grant->session);
 
             return $handler->handle($request);
+        } catch (\Throwable $exception) {
+            // A recovering outer handler must not publish a failed restoration.
+            $transportState->discardQueued(terminal: true);
+            throw $exception;
         }
-
-        $transportState->register($this->sessionCookies);
-        $transportState->queue(
-            $this->sessionCookies,
-            new SessionCredentialPayload($grant->credential),
-        );
-        $request = $request
-            ->withoutAttribute(AuthenticationStateInterface::class)
-            ->withoutAttribute(RememberMeRotationState::class)
-            ->withAttribute(
-                AuthenticationStateInterface::class,
-                $grant->session,
-            )
-            ->withAttribute(AuthSession::class, $grant->session);
-
-        return $handler->handle($request);
     }
 }

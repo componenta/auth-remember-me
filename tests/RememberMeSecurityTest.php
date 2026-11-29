@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Componenta\Auth\RememberMe\Tests;
 
 use Componenta\Auth\AuthenticationEvidence;
+use Componenta\Auth\AuthenticationStateInterface;
+use Componenta\Auth\DeniedReasonInterface;
+use Componenta\Auth\Denied\InvalidCredentials;
 use Componenta\Auth\Context;
 use Componenta\Auth\Http\CredentialTransportState;
+use Componenta\Auth\Http\PayloadStorageInterface;
 use Componenta\Auth\IdentityProviderInterface;
 use Componenta\Auth\RememberMe\RememberMeCompromise;
 use Componenta\Auth\RememberMe\RememberMeCredential;
@@ -32,6 +36,7 @@ use Componenta\Identity\UuidInterface;
 use DateTimeImmutable;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -137,12 +142,122 @@ final class RememberMeSecurityTest extends TestCase
             self::assertSame('bind failed', $exception->getMessage());
         }
 
-        self::assertSame([], $sessions->revoked);
-
+        self::assertCount(1, $sessions->revoked);
+        self::assertTrue($transportState->empty);
         $transportState->discardQueued();
-
         self::assertCount(1, $sessions->revoked);
         self::assertTrue($sessions->revoked[0]->equals($sessionId));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function restorationFailures(): iterable
+    {
+        yield 'binding refusal' => ['bind-false'];
+        yield 'binding exception' => ['bind-throws'];
+        yield 'session revocation failure' => ['revoke-failure'];
+        yield 'reentrant compensation' => ['late-registration'];
+        yield 'downstream failure' => ['downstream'];
+    }
+
+    #[DataProvider('restorationFailures')]
+    public function testFailedRestorationCannotLeavePublishableWork(string $mode): void
+    {
+        $subject = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abc');
+        $sessionId = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abe');
+        $identity = new RememberMeIdentityFixture($subject);
+        $grant = self::grant($subject, $sessionId, new AuthenticationEvidence(['remember_me'], ['persistent_grant']));
+        $rotation = new RememberMeRotationState(
+            $subject,
+            Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abd'),
+            str_repeat('a', 64), 2, new DateTimeImmutable('2030-01-31T00:00:00+00:00'),
+        );
+        $failure = new \RuntimeException('Synthetic restoration failure.');
+        $sessions = $this->createMock(AuthSessionManagerInterface::class);
+        $sessions->expects(self::once())->method('create')->willReturn($grant);
+        $revoke = $sessions->expects(self::once())->method('revoke')
+            ->with($sessionId, RevocationReason::SecurityEvent);
+        if ($mode === 'revoke-failure') {
+            $revoke->willThrowException($failure);
+        }
+        $remember = $this->createMock(RememberMeManagerInterface::class);
+        $bind = $remember->expects(self::once())->method('bindRotation')->with($rotation, $sessionId);
+        if ($mode === 'bind-throws') {
+            $bind->willThrowException($failure);
+        } else {
+            $bind->willReturn($mode === 'downstream');
+        }
+        $remember->expects(self::once())->method('revokeRotation')->with($rotation);
+
+        $provider = $this->createStub(IdentityProviderInterface::class);
+        $provider->method('findByUuid')->willReturn($identity);
+        $guard = $this->createStub(\Componenta\Auth\AuthenticationGuardInterface::class);
+        $guard->method('check')->willReturn(null);
+        $issuer = new AuthenticatedSessionIssuer(
+            $sessions,
+            new FixedRememberMePolicyProviderFixture(new AuthSessionPolicy(1800, 28800)),
+            new \Componenta\Auth\AuthenticationAdmission($provider, $guard),
+        );
+        $state = new CredentialTransportState();
+        $storage = $this->createMock(PayloadStorageInterface::class);
+        $storage->expects(self::never())->method('store');
+        $state->queue($storage, new \stdClass());
+        $lateDiscarded = 0;
+        $state->onDiscard(static function () use ($remember, $rotation, $state, $storage, $mode, &$lateDiscarded): void {
+            $remember->revokeRotation($rotation);
+            if ($mode === 'late-registration') {
+                $state->queue($storage, new \stdClass());
+                $state->onDiscard(static function () use (&$lateDiscarded): void { ++$lateDiscarded; });
+            }
+        });
+
+        $request = (new ServerRequest('GET', '/'))
+            ->withAttribute(IdentityInterface::class, $identity)
+            ->withAttribute(AuthSession::class, $grant->session)
+            ->withAttribute(AuthenticationStateInterface::class, $rotation)
+            ->withAttribute(CredentialTransportState::class, $state)
+            ->withAttribute(RememberMeRotationState::class, $rotation);
+        $handler = $this->createMock(RequestHandlerInterface::class);
+        $denied = in_array($mode, ['bind-false', 'late-registration'], true);
+        if ($denied) {
+            $handler->expects(self::once())->method('handle')->willReturnCallback(
+                static function (ServerRequestInterface $request): ResponseInterface {
+                    self::assertNull($request->getAttribute(IdentityInterface::class));
+                    self::assertNull($request->getAttribute(AuthSession::class));
+                    self::assertNull($request->getAttribute(AuthenticationStateInterface::class));
+                    self::assertNull($request->getAttribute(RememberMeRotationState::class));
+                    self::assertInstanceOf(InvalidCredentials::class, $request->getAttribute(DeniedReasonInterface::class));
+                    return new Response(401);
+                },
+            );
+        } elseif ($mode === 'downstream') {
+            $handler->expects(self::once())->method('handle')->willThrowException($failure);
+        } else {
+            $handler->expects(self::never())->method('handle');
+        }
+        $middleware = new RememberMeSessionMiddleware(
+            $remember, $issuer, $sessions, new SessionCookieTransport(), new EmptyMetadataExtractorFixture(),
+        );
+        $response = null;
+        $observed = null;
+        try {
+            $response = $middleware->process($request, $handler);
+        } catch (\RuntimeException $exception) {
+            $observed = $exception;
+        }
+
+        if ($denied) {
+            self::assertNull($observed);
+            self::assertSame(401, $response?->getStatusCode());
+        } else {
+            self::assertSame($failure, $observed);
+            self::assertNull($response);
+        }
+        self::assertSame($mode === 'late-registration' ? 1 : 0, $lateDiscarded);
+        self::assertTrue($state->empty);
+        // Simulate an outer error handler returning a response to the owner.
+        $published = $state->apply($request, $response ?? new Response(500));
+        self::assertFalse($published->hasHeader('Set-Cookie'));
+        $state->discardQueued();
     }
 
     private static function grant(

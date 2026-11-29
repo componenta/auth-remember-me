@@ -61,3 +61,10 @@ strategy owns its compensation. A failure resolving or comparing identities,
 reading the context, or constructing the authentication result revokes the
 unpublished successor. A successful transfer registers compensation once,
 including synchronous cancellation when the transport state is already cleared.
+
+During session restoration the queued session revocation callback is the sole
+owner of the new session's compensation. Binding refusal, binding exceptions
+and downstream exceptions cancel pending publication before returning to an
+outer error handler. The terminal cleanup also compensates work registered
+reentrantly by discard callbacks. A denied binding clears all identity/session
+attributes from the downstream request.
