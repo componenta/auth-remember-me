@@ -10,6 +10,7 @@ use Componenta\Auth\DeniedReasonInterface;
 use Componenta\Auth\Http\CredentialTransportState;
 use Componenta\Auth\Session\AuthenticatedSessionIssuer;
 use Componenta\Auth\Session\AuthSession;
+use Componenta\Auth\Session\AuthSessionGrant;
 use Componenta\Auth\Session\AuthSessionManagerInterface;
 use Componenta\Auth\Session\Http\SessionCookieTransport;
 use Componenta\Auth\Session\Http\SessionCredentialPayload;
@@ -146,6 +147,12 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
             $transportState->queue(
                 $this->sessionCookies,
                 new SessionCredentialPayload($grant->credential),
+                validation: function () use ($grant): void {
+                    if (!$this->sessions->isGrantCurrent($grant)) {
+                        throw new \RuntimeException('Authentication-session grant is no longer current.');
+                    }
+                },
+                validationScope: AuthSessionGrant::class . ':' . $grant->session->uuid->toString(),
             );
             $request = $request
                 ->withoutAttribute(AuthenticationStateInterface::class)

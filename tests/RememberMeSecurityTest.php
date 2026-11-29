@@ -294,6 +294,122 @@ final class RememberMeSecurityTest extends TestCase
         $state->discardQueued();
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function completionOutcomes(): iterable
+    {
+        yield 'current' => ['current'];
+        yield 'stale during downstream processing' => ['stale'];
+        yield 'currency lookup fails' => ['failure'];
+    }
+
+    #[DataProvider('completionOutcomes')]
+    public function testRestorationIsRecheckedBeforeDeferredPublication(string $mode): void
+    {
+        $subject = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abc');
+        $sessionId = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abe');
+        $identity = new RememberMeIdentityFixture($subject);
+        $grant = self::grant($subject, $sessionId, new AuthenticationEvidence(['remember_me'], ['persistent_grant']));
+        $rotation = new RememberMeRotationState(
+            $subject,
+            Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abd'),
+            str_repeat('a', 64), 2, new DateTimeImmutable('2030-01-31T00:00:00+00:00'),
+        );
+        $failure = new \RuntimeException('Synthetic completion lookup failure.');
+        $handled = false;
+        $checks = 0;
+        $sessions = $this->createMock(AuthSessionManagerInterface::class);
+        $sessions->expects(self::once())->method('create')->willReturn($grant);
+        $sessions->expects(self::exactly(2))->method('isGrantCurrent')->with($grant)
+            ->willReturnCallback(static function () use (&$checks, &$handled, $failure, $mode): bool {
+                if (++$checks === 1) {
+                    self::assertFalse($handled);
+                    return true;
+                }
+
+                self::assertTrue($handled, 'Completion must follow downstream processing.');
+                if ($mode === 'failure') {
+                    throw $failure;
+                }
+
+                return $mode === 'current';
+            });
+        $sessions->expects($mode === 'current' ? self::never() : self::once())
+            ->method('revokeGrant')->with($grant, RevocationReason::SecurityEvent);
+        $sessions->expects(self::never())->method('revoke');
+        $remember = $this->createMock(RememberMeManagerInterface::class);
+        $remember->expects(self::once())->method('bindRotation')->with($rotation, $sessionId)->willReturn(true);
+        $remember->expects($mode === 'current' ? self::never() : self::once())->method('revokeRotation')->with($rotation);
+
+        $provider = $this->createStub(IdentityProviderInterface::class);
+        $provider->method('findByUuid')->willReturn($identity);
+        $guard = $this->createStub(\Componenta\Auth\AuthenticationGuardInterface::class);
+        $guard->method('check')->willReturn(null);
+        $issuer = new AuthenticatedSessionIssuer(
+            $sessions,
+            new FixedRememberMePolicyProviderFixture(new AuthSessionPolicy(1800, 28800)),
+            new \Componenta\Auth\AuthenticationAdmission($provider, $guard),
+        );
+        $state = new CredentialTransportState();
+        $persistent = $this->createMock(PayloadStorageInterface::class);
+        $persistent->expects(self::once())->method('store')->willReturnCallback(
+            static fn(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface =>
+                $response->withHeader('X-Test-Persistent', 'staged'),
+        );
+        $state->onDiscard(static function () use ($remember, $rotation): void {
+            $remember->revokeRotation($rotation);
+        });
+        $state->queue($persistent, new \stdClass());
+        $request = (new ServerRequest('GET', '/'))
+            ->withAttribute(IdentityInterface::class, $identity)
+            ->withAttribute(AuthenticationStateInterface::class, $rotation)
+            ->withAttribute(CredentialTransportState::class, $state)
+            ->withAttribute(RememberMeRotationState::class, $rotation);
+        $handler = $this->createMock(RequestHandlerInterface::class);
+        $handler->expects(self::once())->method('handle')->willReturnCallback(
+            static function (ServerRequestInterface $request) use (&$handled, $grant, $identity): ResponseInterface {
+                self::assertSame($identity, $request->getAttribute(IdentityInterface::class));
+                self::assertSame($grant->session, $request->getAttribute(AuthSession::class));
+                $handled = true;
+
+                return new Response(204);
+            },
+        );
+        $middleware = new RememberMeSessionMiddleware(
+            $remember, $issuer, $sessions, new SessionCookieTransport(), new EmptyMetadataExtractorFixture(),
+        );
+
+        $pending = $middleware->process($request, $handler);
+        self::assertTrue($handled);
+        self::assertFalse($pending->hasHeader('Set-Cookie'));
+        self::assertSame(1, $checks);
+        $published = null;
+        $observed = null;
+        try {
+            $published = $state->apply($request, $pending);
+        } catch (\RuntimeException $exception) {
+            $observed = $exception;
+        }
+
+        self::assertTrue($state->empty);
+        if ($mode === 'current') {
+            self::assertNull($observed);
+            self::assertInstanceOf(ResponseInterface::class, $published);
+            self::assertSame('staged', $published->getHeaderLine('X-Test-Persistent'));
+            self::assertStringStartsWith('__Host-auth_session=' . $grant->credential->toString() . ';', $published->getHeaderLine('Set-Cookie'));
+        } else {
+            self::assertNull($published);
+            self::assertInstanceOf(\RuntimeException::class, $observed);
+            if ($mode === 'failure') {
+                self::assertSame($failure, $observed);
+            } else {
+                self::assertSame('Authentication-session grant is no longer current.', $observed->getMessage());
+            }
+            self::assertFalse($pending->hasHeader('Set-Cookie'));
+            self::assertFalse($pending->hasHeader('X-Test-Persistent'));
+        }
+        $state->discardQueued();
+    }
+
     private static function grant(
         UuidInterface $subjectId,
         UuidInterface $sessionId,

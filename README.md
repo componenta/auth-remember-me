@@ -99,3 +99,9 @@ terminal cancellation must not leave an authenticated request or queued cookie.
 Initial Remember Me issuance rechecks expiry after persistence. An expired
 or failed completion cancels only the matching initial grant; previous
 unrelated grants and newer generations are not revoked by compensation.
+
+Restored session grants are checked again at completion of the shared HTTP
+credential publication batch. Their validation scope matches session grant
+publication, so a subsequent rotation of the same session supersedes the
+old assertion. A stale final grant or failed lookup aborts publication and
+compensates the unpublished session and persistent rotation.
