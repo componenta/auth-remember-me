@@ -51,7 +51,7 @@ final class RememberMeGrantPublisherTest extends TestCase
             '__Host-auth_remember=' . $grant->credential->toString() . ';',
             $published->getHeaderLine('Set-Cookie'),
         );
-        self::assertStringContainsString('Max-Age=600;', $published->getHeaderLine('Set-Cookie'));
+        self::assertContains('Max-Age=600', explode('; ', $published->getHeaderLine('Set-Cookie')));
         self::assertCount(1, $published->getHeader('Set-Cookie'));
         self::assertSame('no-store', $published->getHeaderLine('Cache-Control'));
         self::assertSame($response, $pending);
@@ -152,7 +152,7 @@ final class RememberMeGrantPublisherTest extends TestCase
 
         self::assertNull($remember->rotate($grant->credential));
         self::assertStringStartsWith('__Host-auth_remember=;', $response->getHeaderLine('Set-Cookie'));
-        self::assertStringContainsString('Max-Age=0;', $response->getHeaderLine('Set-Cookie'));
+        self::assertContains('Max-Age=0', explode('; ', $response->getHeaderLine('Set-Cookie')));
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
     }
 
