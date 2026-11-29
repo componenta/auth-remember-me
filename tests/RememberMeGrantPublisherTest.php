@@ -123,7 +123,9 @@ final class RememberMeGrantPublisherTest extends TestCase
             self::fail('A failed publication must not succeed.');
         } catch (RuntimeException $observed) {
             if ($stage === 'cache-header') {
-                self::assertSame($failure, $observed);
+                self::assertInstanceOf(\Componenta\Auth\Http\Exception\TransportException::class, $observed);
+                self::assertSame('Could not apply authentication response headers.', $observed->getMessage());
+                self::assertNull($observed->getPrevious());
             } else {
                 self::assertInstanceOf(\Componenta\Auth\Http\Exception\TransportException::class, $observed);
                 self::assertSame('Could not publish authentication cookie.', $observed->getMessage());
