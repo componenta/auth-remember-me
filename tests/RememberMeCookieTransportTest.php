@@ -8,6 +8,10 @@ use Componenta\Auth\RememberMe\RememberMeCookieGrant;
 use Componenta\Auth\RememberMe\RememberMeCookieTransport;
 use Componenta\Auth\RememberMe\RememberMeCredential;
 use Componenta\Clock\FrozenClock;
+use Componenta\Http\Cookie\CookieHeaderLimits;
+use Componenta\Auth\Http\Exception\InvalidPayloadException;
+use Componenta\Auth\Http\Exception\TransportException;
+use Componenta\Auth\RememberMe\RememberMePresentedCredential;
 use DateTimeImmutable;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
@@ -110,5 +114,43 @@ final class RememberMeCookieTransportTest extends TestCase
         $request = (new ServerRequest('GET', '/'))->withCookieParams([$transport->name => ['invalid']]);
         $this->expectException(\Componenta\Auth\Http\Exception\InvalidPayloadException::class);
         $transport->extract($request);
+    }
+
+    public function testExplicitEmptyWireFieldsNeverRestoreParsedCredentials(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $value = RememberMeCredential::generate()->toString();
+        $request = (new ServerRequest('GET', '/'))->withCookieParams([$transport->name => $value]);
+
+        self::assertNull($transport->extract($request->withHeader('Cookie', '')));
+    }
+
+    public function testConfiguredLimitsRejectAdditionalFieldsDespiteValidParsedCredential(): void
+    {
+        $name = '__Host-auth_remember';
+        $value = RememberMeCredential::generate()->toString();
+        $wire = $name . '=' . $value;
+        $transport = new RememberMeCookieTransport(
+            new FrozenClock('2030-01-01', 'UTC'),
+            limits: new CookieHeaderLimits(maxBytes: strlen($wire), maxPairs: 1, maxFields: 1),
+        );
+        $request = (new ServerRequest('GET', '/'))->withCookieParams([$name => $value]);
+        $payload = $transport->extract($request->withHeader('Cookie', $wire));
+        self::assertInstanceOf(RememberMePresentedCredential::class, $payload);
+        self::assertSame($value, $payload->credential->toString());
+
+        $this->expectException(InvalidPayloadException::class);
+        $transport->extract($request->withHeader('Cookie', [$wire, '']));
+    }
+
+    public function testRejectsUnrepresentableExpiryBeforePublishingResponse(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+        $response = new Response(headers: ['Set-Cookie' => 'other=x; Path=/']);
+        $this->expectException(TransportException::class);
+        $transport->store(new ServerRequest('GET', '/'), $response, new RememberMeCookieGrant(
+            RememberMeCredential::generate(),
+            (new DateTimeImmutable('@253402300800')),
+        ));
     }
 }
