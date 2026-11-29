@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Componenta\Auth\RememberMe\Tests;
 
 use Componenta\Auth\AuthenticationEvidence;
+use Componenta\Auth\Http\CredentialTransportState;
+use Componenta\Auth\Http\Exception\InvalidPayloadException;
+use Componenta\Auth\RememberMe\RememberMeCookieGrant;
 use Componenta\Auth\RememberMe\RememberMeCookieTransport;
 use Componenta\Auth\RememberMe\RememberMeCredential;
 use Componenta\Auth\RememberMe\RememberMeGrant;
@@ -21,6 +24,7 @@ use Componenta\Identity\UuidInterface;
 use DateTimeImmutable;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -67,6 +71,85 @@ final class RememberMeLogoutHandlerTest extends TestCase
         );
         self::assertStringContainsString('Max-Age=0', $cookie);
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function failures(): iterable
+    {
+        foreach (['clear', 'linked', 'presented', 'both', 'malformed', 'downstream', 'malformed-and-downstream'] as $mode) {
+            yield $mode => [$mode];
+        }
+    }
+
+    #[DataProvider('failures')]
+    public function testLogoutAttemptsPersistentAndActiveRevocationEvenOnFailure(string $mode): void
+    {
+        $session = self::session();
+        $credential = RememberMeCredential::generate();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $transport = new RememberMeCookieTransport($clock);
+        $state = new CredentialTransportState();
+        $state->queue($transport, new RememberMeCookieGrant($credential, $clock->now()->modify('+1 hour')));
+        $first = new \RuntimeException('Synthetic cancellation failure.');
+        $second = new \RuntimeException('Synthetic persistent revocation failure.');
+        $third = new \RuntimeException('Synthetic active revocation failure.');
+        $discarded = 0;
+        $state->onDiscard(static function () use (&$discarded, $mode, $first): void {
+            ++$discarded;
+            if ($mode === 'clear' || $mode === 'both') {
+                throw $first;
+            }
+        });
+        $manager = $this->createMock(RememberMeManagerInterface::class);
+        $linked = $manager->expects(self::once())->method('revokeForSession')->with($session->uuid);
+        if ($mode === 'linked' || $mode === 'both') {
+            $linked->willThrowException($second);
+        }
+        $malformed = str_starts_with($mode, 'malformed');
+        $presented = $manager->expects($malformed ? self::never() : self::once())->method('revokeCredential');
+        if (!$malformed) {
+            $presented->with(self::callback(
+                static fn(RememberMeCredential $value): bool => $value->toString() === $credential->toString(),
+            ));
+            if ($mode === 'presented') {
+                $presented->willThrowException($second);
+            }
+        }
+        $sessionLogout = $this->createMock(RequestHandlerInterface::class);
+        $active = $sessionLogout->expects(self::once())->method('handle');
+        if ($mode === 'downstream' || $mode === 'malformed-and-downstream') {
+            $active->willThrowException($third);
+        } else {
+            $active->willReturn(new Response(204));
+        }
+
+        $request = (new ServerRequest('POST', 'https://example.test/logout'))
+            ->withAttribute(AuthSession::class, $session)
+            ->withAttribute(CredentialTransportState::class, $state)
+            ->withCookieParams([$transport->name => $credential->toString()]);
+        if ($malformed) {
+            $request = $request->withHeader('Cookie', $transport->name . '=one; ' . $transport->name . '=two');
+        }
+
+        $caught = null;
+        try {
+            (new RememberMeLogoutHandler($manager, $transport, $sessionLogout))->handle($request);
+        } catch (\Throwable $exception) {
+            $caught = $exception;
+        }
+
+        self::assertSame(1, $discarded);
+        self::assertTrue($state->cleared);
+        if ($mode === 'malformed') {
+            self::assertInstanceOf(InvalidPayloadException::class, $caught);
+            self::assertSame($transport->name, $caught->field);
+        } else {
+            self::assertSame(match ($mode) {
+                'clear', 'both' => $first,
+                'linked', 'presented' => $second,
+                default => $third,
+            }, $caught);
+        }
     }
 
     private static function session(): AuthSession
