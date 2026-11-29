@@ -55,3 +55,9 @@ The remember-me transport uses componenta/http-cookie. Original Cookie fields ta
 The concrete cookie transports delegate host-only cookie extraction, value
 publication and removal to `Componenta\Auth\Http\CredentialCookie`.
 Credential-specific validation and lifetime decisions remain in this package.
+
+Before the rotation is transferred to request-scoped transport state, the
+strategy owns its compensation. A failure resolving or comparing identities,
+reading the context, or constructing the authentication result revokes the
+unpublished successor. A successful transfer registers compensation once,
+including synchronous cancellation when the transport state is already cleared.

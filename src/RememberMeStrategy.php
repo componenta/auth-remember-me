@@ -57,51 +57,44 @@ final readonly class RememberMeStrategy implements AuthenticationStrategyInterfa
             return $this->softDenied();
         }
 
+        $transferred = false;
         try {
             $identity = $this->identities->findByUuid(
                 $rotation->state->subjectId,
             );
-        } catch (\Throwable $exception) {
-            $this->remember->revokeRotation($rotation->state);
-            throw $exception;
-        }
 
-        if (
-            $identity === null
-            || !$identity->uuid->equals($rotation->state->subjectId)
-        ) {
-            $this->remember->revokeRotation($rotation->state);
+            if ($identity === null || !$identity->uuid->equals($rotation->state->subjectId)) {
+                return $this->softDenied();
+            }
 
-            return $this->softDenied();
-        }
+            $transportState = $context->getAttribute(CredentialTransportState::class);
+            if (!$transportState instanceof CredentialTransportState) {
+                throw new \LogicException('Remember-me rotation requires CredentialTransportState.');
+            }
 
-        $transportState = $context->getAttribute(
-            CredentialTransportState::class,
-        );
-
-        if (!$transportState instanceof CredentialTransportState) {
-            $this->remember->revokeRotation($rotation->state);
-
-            throw new \LogicException(
-                'Remember-me rotation requires CredentialTransportState.',
+            $result = new AuthenticationResult(
+                subject: $identity,
+                transportPayload: new RememberMeCookieGrant(
+                    $rotation->successorCredential,
+                    $rotation->state->expiresAt,
+                ),
+                state: $rotation->state,
+                evidence: RememberMeEvidence::create(),
             );
-        }
 
-        $transportState->onDiscard(
-            function () use ($rotation): void {
+            // Registration owns compensation, even when it runs synchronously
+            // on an already cancelled state and throws.
+            $transferred = true;
+            $transportState->onDiscard(function () use ($rotation): void {
                 $this->remember->revokeRotation($rotation->state);
-            },
-        );
+            });
 
-        return new AuthenticationResult(
-            subject: $identity,
-            transportPayload: new RememberMeCookieGrant(
-                $rotation->successorCredential,
-                $rotation->state->expiresAt,
-            ),
-            state: $rotation->state,
-            evidence: RememberMeEvidence::create(),
-        );
+            return $result;
+        } finally {
+            if (!$transferred) {
+                $this->remember->revokeRotation($rotation->state);
+            }
+        }
     }
 
     private function softDenied(): AuthenticationResult
