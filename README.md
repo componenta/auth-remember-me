@@ -95,3 +95,7 @@ Before the restored session is exposed to the application, the middleware
 checks the issued grant's subject, completes the rotation binding, and verifies
 that the grant is still current. A failed or stale binding, a stale session, or
 terminal cancellation must not leave an authenticated request or queued cookie.
+
+Initial Remember Me issuance rechecks expiry after persistence. An expired
+or failed completion cancels only the matching initial grant; previous
+unrelated grants and newer generations are not revoked by compensation.

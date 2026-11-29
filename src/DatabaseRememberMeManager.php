@@ -55,12 +55,18 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             'expires_at' => $this->format($expiresAt),
         ])->run();
 
-        return new RememberMeGrant(
-            $subjectId,
-            $sessionId,
-            $credential,
-            $expiresAt,
-        );
+        $grant = new RememberMeGrant($subjectId, $sessionId, $credential, $expiresAt);
+
+        try {
+            if ($expiresAt <= $this->now()) {
+                throw new \RuntimeException('Remember-me grant expired before issuance completed.');
+            }
+
+            return $grant;
+        } catch (\Throwable $exception) {
+            $this->revokeGrant($grant);
+            throw $exception;
+        }
     }
 
     #[\Override]

@@ -27,6 +27,62 @@ final class RotationExpiryTest extends TestCase
         }
     }
 
+    /** @return iterable<string, array{int, bool}> */
+    public static function issuanceDelays(): iterable
+    {
+        yield 'before expiry' => [29, true];
+        yield 'at expiry' => [30, false];
+        yield 'after expiry' => [31, false];
+    }
+
+    #[DataProvider('issuanceDelays')]
+    public function testCreationDoesNotReturnExpiredPersistentGrant(int $delay, bool $accepted): void
+    {
+        if (!extension_loaded('pdo_sqlite')) {
+            self::markTestSkipped('pdo_sqlite is required.');
+        }
+        $database = SqliteDatabaseFixture::create();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $subject = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abc');
+        $session = Uuid::fromString('018f6d5d-3f7a-7a9b-8c2f-123456789abd');
+        $previous = $manager->create($subject, $session);
+        $driver = $database->getDriver(DatabaseInterface::WRITE);
+        self::assertInstanceOf(LoggerAwareInterface::class, $driver);
+        $logger = new class($clock, $delay) extends AbstractLogger {
+            public bool $advanced = false;
+            public function __construct(private FrozenClock $clock, private int $delay) {}
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                if (!$this->advanced && str_starts_with((string) $message, 'INSERT')) {
+                    $this->advanced = true;
+                    $this->clock->advance(sprintf('+%d seconds', $this->delay));
+                }
+            }
+        };
+        $driver->setLogger($logger);
+        $grant = null;
+        $failure = null;
+        try {
+            $grant = $manager->create($subject, $session, ttlSeconds: 30);
+        } catch (\RuntimeException $exception) {
+            $failure = $exception;
+        }
+
+        self::assertTrue($logger->advanced);
+        self::assertSame($accepted, $grant !== null);
+        if ($accepted) {
+            self::assertNull($failure);
+            self::assertNotNull($grant);
+            self::assertInstanceOf(RememberMeRotation::class, $manager->rotate($grant->credential));
+        } else {
+            self::assertInstanceOf(\RuntimeException::class, $failure);
+            self::assertSame('Remember-me grant expired before issuance completed.', $failure->getMessage());
+        }
+        self::assertSame($accepted ? 2 : 1, $database->table('auth_remember_me_grants')->count());
+        self::assertInstanceOf(RememberMeRotation::class, $manager->rotate($previous->credential));
+    }
+
     #[DataProvider('writeDelays')]
     public function testGrantMustRemainUnexpiredWhenRotationOrBindingCompletes(
         string $operation,
