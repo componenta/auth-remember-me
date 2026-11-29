@@ -31,6 +31,82 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final class SessionAdmissionCompensationTest extends TestCase
 {
+    /** @return iterable<string, array{string}> */
+    public static function invalidRestorationContexts(): iterable
+    {
+        yield 'missing identity' => ['missing'];
+        yield 'mismatched subject' => ['foreign'];
+        yield 'terminally cleared transport' => ['cleared'];
+    }
+
+    #[DataProvider('invalidRestorationContexts')]
+    public function testInvalidRestorationContextCannotIssueOrPublishCredentials(string $mode): void
+    {
+        $uuids = new UuidFactory();
+        $subject = $uuids->generate();
+        $identity = new readonly class($mode === 'foreign' ? $uuids->generate() : $subject) implements IdentityInterface {
+            public function __construct(public UuidInterface $uuid) {}
+        };
+        $rotation = new RememberMeRotationState(
+            $subject, $uuids->generate(), str_repeat('a', 64), 2,
+            new \DateTimeImmutable('2030-02-01T00:00:00Z'),
+        );
+        $remember = $this->createMock(RememberMeManagerInterface::class);
+        $remember->expects(self::once())->method('revokeRotation')->with($rotation);
+        $remember->expects(self::never())->method('bindRotation');
+        $sessions = $this->createMock(AuthSessionManagerInterface::class);
+        $sessions->expects(self::never())->method('create');
+        $policies = $this->createMock(AuthSessionPolicyProviderInterface::class);
+        $policies->expects(self::never())->method('for');
+        $identities = $this->createMock(\Componenta\Auth\IdentityProviderInterface::class);
+        $identities->expects(self::never())->method('findByUuid');
+        $guard = $this->createMock(AuthenticationGuardInterface::class);
+        $guard->expects(self::never())->method('check');
+        $metadata = $this->createMock(SessionMetadataExtractorInterface::class);
+        $metadata->expects(self::never())->method('extract');
+        $storage = $this->createMock(PayloadStorageInterface::class);
+        $storage->expects(self::never())->method('store');
+        $state = new CredentialTransportState();
+        $state->queue($storage, new \stdClass());
+        $discarded = 0;
+        $state->onDiscard(static function () use (&$discarded): void { ++$discarded; });
+        if ($mode === 'cleared') {
+            $state->clear($storage);
+        }
+        $request = (new ServerRequest('GET', 'https://example.test/'))
+            ->withAttribute(RememberMeRotationState::class, $rotation)
+            ->withAttribute(CredentialTransportState::class, $state);
+        if ($mode !== 'missing') {
+            $request = $request->withAttribute(IdentityInterface::class, $identity);
+        }
+        $next = $this->createMock(RequestHandlerInterface::class);
+        $next->expects(self::never())->method('handle');
+        $middleware = new RememberMeSessionMiddleware(
+            $remember,
+            new AuthenticatedSessionIssuer($sessions, $policies, new \Componenta\Auth\AuthenticationAdmission($identities, $guard)),
+            $sessions,
+            new SessionCookieTransport(),
+            $metadata,
+        );
+
+        $caught = null;
+        try {
+            $middleware->process($request, $next);
+        } catch (\LogicException $exception) {
+            $caught = $exception;
+        }
+
+        self::assertInstanceOf(\LogicException::class, $caught);
+        self::assertSame('Remember-me session issuance requires matching identity and active transport state.', $caught->getMessage());
+        self::assertSame(1, $discarded);
+        if ($mode === 'cleared') {
+            self::assertTrue($state->cleared);
+        } else {
+            self::assertTrue($state->empty);
+            self::assertSame('', $state->apply($request, new Response())->getHeaderLine('Set-Cookie'));
+        }
+    }
+
     public static function failures(): iterable
     {
         yield 'denial' => [false, false];

@@ -44,20 +44,30 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
             return $handler->handle($request);
         }
 
-        $identity = $request->getAttribute(IdentityInterface::class);
-        $transportState = $request->getAttribute(
-            CredentialTransportState::class,
-        );
+        $transportState = null;
+        try {
+            $candidate = $request->getAttribute(CredentialTransportState::class);
+            $transportState = $candidate instanceof CredentialTransportState ? $candidate : null;
+            $identity = $request->getAttribute(IdentityInterface::class);
 
-        if (
-            !$identity instanceof IdentityInterface
-            || !$transportState instanceof CredentialTransportState
-        ) {
-            $this->remember->revokeRotation($rotation);
+            if (
+                !$identity instanceof IdentityInterface
+                || $transportState === null
+                || $transportState->cleared
+                || !$identity->uuid->equals($rotation->subjectId)
+            ) {
+                throw new \LogicException(
+                    'Remember-me session issuance requires matching identity and active transport state.',
+                );
+            }
+        } catch (\Throwable $exception) {
+            try {
+                $this->remember->revokeRotation($rotation);
+            } finally {
+                $transportState?->discardQueued(terminal: true);
+            }
 
-            throw new \LogicException(
-                'Remember-me session issuance requires authenticated identity and transport state.',
-            );
+            throw $exception;
         }
 
         try {

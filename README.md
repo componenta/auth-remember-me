@@ -77,3 +77,8 @@ remember-me credential, and invokes active-session logout. Failure of one
 step does not suppress the independent revocation steps. A partial failure
 never returns success; infrastructure failures take precedence over malformed
 client input. Ambiguous wire cookies are never replaced by parsed parameters.
+
+Restoration checks that the request identity owns the rotation and that the
+request transport is not already terminally cleared. Invalid contexts revoke
+the rotation and discard pending publication before raising a configuration
+error; a recovered downstream error cannot publish the rejected credential.
