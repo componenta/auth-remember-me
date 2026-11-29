@@ -153,4 +153,20 @@ final class RememberMeCookieTransportTest extends TestCase
             (new DateTimeImmutable('@253402300800')),
         ));
     }
+
+    public function testLifetimeArithmeticRejectsOverflowBeforeCookieSerialization(): void
+    {
+        $clock = new class implements \Psr\Clock\ClockInterface {
+            public function now(): DateTimeImmutable
+            {
+                return new DateTimeImmutable('@' . PHP_INT_MIN);
+            }
+        };
+        $transport = new RememberMeCookieTransport($clock);
+        $this->expectException(TransportException::class);
+        $transport->store(new ServerRequest('GET', '/'), new Response(), new RememberMeCookieGrant(
+            RememberMeCredential::generate(),
+            new DateTimeImmutable('@1'),
+        ));
+    }
 }

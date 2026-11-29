@@ -76,10 +76,12 @@ final readonly class RememberMeCookieTransport implements TransportInterface
             return $this->remove($request, $response);
         }
 
-        $maxAge = $expires - $now;
-        if (!is_int($maxAge)) {
+        // Subtraction of distant signed Unix timestamps may overflow even
+        // when both operands fit in an int. Check the range before subtracting.
+        if ($now < 0 && $expires > PHP_INT_MAX + $now) {
             throw new TransportException('Remember-me cookie lifetime is outside the supported range.');
         }
+        $maxAge = $expires - $now;
 
         try {
             $cookie = $this->definition->create($payload->credential->toString(), $expires, $maxAge);
