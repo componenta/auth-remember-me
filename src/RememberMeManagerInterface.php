@@ -14,6 +14,7 @@ interface RememberMeManagerInterface
         int $ttlSeconds = 2_592_000,
     ): RememberMeGrant;
 
+    /** A compromise is reported only for an invalidated live grant. */
     public function rotate(
         #[\SensitiveParameter]
         RememberMeCredential $credential,

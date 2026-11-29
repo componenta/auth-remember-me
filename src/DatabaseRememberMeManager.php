@@ -97,16 +97,29 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
         $storedVerifier = self::stringValue($row, 'verifier_hash');
 
         if (!hash_equals($storedVerifier, $presentedVerifier)) {
-            return $this->compromise($row);
+            return $this->compromise($row, $presentedVerifier);
         }
 
-        $successor = $credential->successor();
         $generation = self::intValue($row, 'generation');
+        if ($generation < 1 || $generation === PHP_INT_MAX) {
+            throw new \UnexpectedValueException('Persisted remember-me generation is invalid.');
+        }
         $expiresAt = $this->date(self::stringValue($row, 'expires_at'));
+        $state = new RememberMeRotationState(
+            subjectId: Uuid::fromString(self::stringValue($row, 'subject_uuid')),
+            previousSessionId: Uuid::fromString(self::stringValue($row, 'session_uuid')),
+            selectorHash: $selectorHash,
+            generation: $generation + 1,
+            expiresAt: $expiresAt,
+        );
+        $successor = $credential->successor();
         $affected = $this->database->update($this->table)
             ->where('selector_hash', $selectorHash)
             ->where('verifier_hash', $presentedVerifier)
             ->where('generation', $generation)
+            ->where('subject_uuid', $state->subjectId->toString())
+            ->where('session_uuid', $state->previousSessionId->toString())
+            ->where('expires_at', self::stringValue($row, 'expires_at'))
             ->where('expires_at', '>', $formattedNow)
             ->values([
                 'verifier_hash' => self::verifierHash($successor),
@@ -128,30 +141,24 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
                     $presentedVerifier,
                 )
             ) {
-                return $this->compromise($current);
+                return $this->compromise($current, $presentedVerifier);
             }
 
             return null;
         }
 
-        if ($expiresAt <= $this->now()) {
+        try {
+            $completedAt = max($now, $this->now());
+        } catch (\Throwable $exception) {
+            $this->revokeRotation($state);
+            throw $exception;
+        }
+        if ($expiresAt <= $completedAt) {
+            $this->revokeRotation($state);
             return null;
         }
 
-        return new RememberMeRotation(
-            new RememberMeRotationState(
-                subjectId: Uuid::fromString(
-                    self::stringValue($row, 'subject_uuid'),
-                ),
-                previousSessionId: Uuid::fromString(
-                    self::stringValue($row, 'session_uuid'),
-                ),
-                selectorHash: $selectorHash,
-                generation: $generation + 1,
-                expiresAt: $expiresAt,
-            ),
-            $successor,
-        );
+        return new RememberMeRotation($state, $successor);
     }
 
     #[\Override]
@@ -278,16 +285,28 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
     }
 
     /** @param array<array-key, mixed> $row */
-    private function compromise(array $row): RememberMeCompromise
-    {
+    private function compromise(
+        array $row,
+        #[\SensitiveParameter] string $presentedVerifier,
+    ): ?RememberMeCompromise {
         $selectorHash = self::stringValue($row, 'selector_hash');
-        $this->database->delete($this->table)
+        $subject = Uuid::fromString(self::stringValue($row, 'subject_uuid'));
+        $now = $this->now();
+        if ($this->date(self::stringValue($row, 'expires_at')) <= $now) {
+            return null;
+        }
+
+        // Report compromise only if this operation actually invalidates a
+        // still-live grant with a mismatching verifier. Logout, cleanup or
+        // another compromise may already have removed it.
+        $affected = $this->database->delete($this->table)
             ->where('selector_hash', $selectorHash)
+            ->where('subject_uuid', $subject->toString())
+            ->where('verifier_hash', '!=', $presentedVerifier)
+            ->where('expires_at', '>', $this->format($now))
             ->run();
 
-        return new RememberMeCompromise(
-            Uuid::fromString(self::stringValue($row, 'subject_uuid')),
-        );
+        return $affected === 1 ? new RememberMeCompromise($subject) : null;
     }
 
     /** @return array<array-key, mixed>|null */

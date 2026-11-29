@@ -105,3 +105,10 @@ credential publication batch. Their validation scope matches session grant
 publication, so a subsequent rotation of the same session supersedes the
 old assertion. A stale final grant or failed lookup aborts publication and
 compensates the unpublished session and persistent rotation.
+
+Rotation validates stored identity, session and generation before mutation,
+and matches these together with the verifier and expiration snapshot. A late
+or failed completion cancels only the newly written generation. Compromise
+reporting requires a successful conditional deletion of a live grant with a
+mismatching verifier and the observed subject. An expired or already removed
+grant does not trigger another account-wide session revocation.
