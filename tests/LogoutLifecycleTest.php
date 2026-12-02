@@ -110,7 +110,9 @@ final class LogoutLifecycleTest extends TestCase
         }
 
         $response = $authentication->process(
-            (new ServerRequest('POST', 'https://example.test/logout'))->withCookieParams($cookies),
+            (new ServerRequest('POST', 'https://example.test/logout'))
+                ->withHeader('Origin', 'https://example.test')
+                ->withCookieParams($cookies),
             $next,
         );
 

@@ -71,6 +71,11 @@ attributes from the downstream request.
 
 ### Logout failure semantics
 
+Remember-me logout uses the built-in session handler's LogoutRequestGuard
+before revoking anything. When wrapping a custom session logout handler,
+pass a LogoutRequestGuard explicitly. Configure the public HTTPS origin on
+the guard if it differs from the request URI seen by the application.
+
 Logout cancels deferred publication, revokes persistent grants linked to the
 trusted request session, attempts revocation of an unambiguously presented
 remember-me credential, and invokes active-session logout. Failure of one

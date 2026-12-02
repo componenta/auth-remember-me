@@ -17,11 +17,13 @@ use Componenta\Auth\RememberMe\RememberMeRotation;
 use Componenta\Auth\RememberMe\RememberMeCompromise;
 use Componenta\Auth\RememberMe\RememberMeRotationState;
 use Componenta\Auth\Session\AuthSession;
+use Componenta\Auth\Session\Http\LogoutRequestGuard;
 use Componenta\Auth\Session\SessionCredential;
 use Componenta\Clock\FrozenClock;
 use Componenta\Identity\Uuid;
 use Componenta\Identity\UuidInterface;
 use DateTimeImmutable;
+use Nyholm\Psr7\Factory\Psr17Factory;
 use Nyholm\Psr7\Response;
 use Nyholm\Psr7\ServerRequest;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -32,6 +34,29 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final class RememberMeLogoutHandlerTest extends TestCase
 {
+    public function testLogoutWithoutOriginStopsBeforeAnyRevocation(): void
+    {
+        $manager = $this->createMock(RememberMeManagerInterface::class);
+        $manager->expects(self::never())->method('revokeForSession');
+        $manager->expects(self::never())->method('revokeCredential');
+        $sessionLogout = $this->createMock(RequestHandlerInterface::class);
+        $sessionLogout->expects(self::never())->method('handle');
+        $transport = new RememberMeCookieTransport(
+            new FrozenClock('2030-01-01T00:00:00+00:00', 'UTC'),
+        );
+        $handler = new RememberMeLogoutHandler(
+            $manager,
+            $transport,
+            $sessionLogout,
+            new LogoutRequestGuard(new Psr17Factory()),
+        );
+
+        $response = $handler->handle(new ServerRequest('POST', 'https://example.test/logout'));
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertFalse($response->hasHeader('Set-Cookie'));
+    }
+
     public function testLogoutRevokesLinkedGrantAndPresentedCredentialAndClearsCookie(): void
     {
         $session = self::session();
@@ -40,7 +65,8 @@ final class RememberMeLogoutHandlerTest extends TestCase
         $transport = new RememberMeCookieTransport(
             new FrozenClock('2030-01-01T00:00:00+00:00', 'UTC'),
         );
-        $request = (new ServerRequest('POST', '/logout'))
+        $request = (new ServerRequest('POST', 'https://example.test/logout'))
+            ->withHeader('Origin', 'https://example.test')
             ->withAttribute(AuthSession::class, $session)
             ->withCookieParams([
                 '__Host-auth_remember' => $credential->toString(),
@@ -51,6 +77,7 @@ final class RememberMeLogoutHandlerTest extends TestCase
             $manager,
             $transport,
             $sessionLogout,
+            new LogoutRequestGuard(new Psr17Factory()),
         ))->handle($request);
 
         self::assertCount(1, $manager->revokedSessions);
@@ -124,6 +151,7 @@ final class RememberMeLogoutHandlerTest extends TestCase
         }
 
         $request = (new ServerRequest('POST', 'https://example.test/logout'))
+            ->withHeader('Origin', 'https://example.test')
             ->withAttribute(AuthSession::class, $session)
             ->withAttribute(CredentialTransportState::class, $state)
             ->withCookieParams([$transport->name => $credential->toString()]);
@@ -133,7 +161,12 @@ final class RememberMeLogoutHandlerTest extends TestCase
 
         $caught = null;
         try {
-            (new RememberMeLogoutHandler($manager, $transport, $sessionLogout))->handle($request);
+            (new RememberMeLogoutHandler(
+                $manager,
+                $transport,
+                $sessionLogout,
+                new LogoutRequestGuard(new Psr17Factory()),
+            ))->handle($request);
         } catch (\Throwable $exception) {
             $caught = $exception;
         }
