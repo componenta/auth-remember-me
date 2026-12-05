@@ -121,11 +121,11 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
             }
 
             if (
-                $transportState->cleared
+                $this->isTransportCleared($transportState)
                 || !$this->remember->bindRotation($rotation, $grant->session->uuid)
-                || $transportState->cleared
+                || $this->isTransportCleared($transportState)
                 || !$this->sessions->isGrantCurrent($grant)
-                || $transportState->cleared
+                || $this->isTransportCleared($transportState)
             ) {
                 // The registered callback is the sole owner of session revocation.
                 $transportState->discardQueued(terminal: true);
@@ -169,5 +169,15 @@ final readonly class RememberMeSessionMiddleware implements MiddlewareInterface
             $transportState->discardQueued(terminal: true);
             throw $exception;
         }
+    }
+
+    /**
+     * Manager calls can change the mutable transport state between reads.
+     *
+     * @phpstan-impure
+     */
+    private function isTransportCleared(CredentialTransportState $transportState): bool
+    {
+        return $transportState->cleared;
     }
 }
