@@ -35,28 +35,6 @@
             "Componenta\\Auth\\RememberMe\\Tests\\": "tests/"
         }
     },
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "https://github.com/componenta/auth-session-database.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/componenta/auth.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/componenta/auth-http.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/componenta/auth-session.git"
-        },
-        {
-            "type": "vcs",
-            "url": "https://github.com/componenta/auth-session-http.git"
-        }
-    ],
     "minimum-stability": "stable",
     "prefer-stable": true,
     "extra": {
