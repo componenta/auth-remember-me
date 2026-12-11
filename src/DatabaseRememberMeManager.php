@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\Auth\RememberMe;
 
+use Componenta\Clock\UtcDateTimeCodec;
 use Componenta\Identity\Uuid;
 use Componenta\Identity\UuidInterface;
 use Cycle\Database\DatabaseInterface;
@@ -15,7 +16,6 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
 {
     private const int MAX_TTL = 31_536_000;
     private const int MAX_CLEANUP = 10_000;
-    private const string DATE_FORMAT = 'Y-m-d H:i:s.u';
 
     public function __construct(
         private DatabaseInterface $database,
@@ -51,8 +51,8 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             'subject_uuid' => $subjectId->toString(),
             'session_uuid' => $sessionId->toString(),
             'generation' => 1,
-            'created_at' => $this->format($now),
-            'expires_at' => $this->format($expiresAt),
+            'created_at' => UtcDateTimeCodec::format($now),
+            'expires_at' => UtcDateTimeCodec::format($expiresAt),
         ])->run();
 
         $grant = new RememberMeGrant($subjectId, $sessionId, $credential, $expiresAt);
@@ -82,7 +82,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
         }
 
         $now = $this->now();
-        $formattedNow = $this->format($now);
+        $formattedNow = UtcDateTimeCodec::format($now);
 
         if ($this->date(self::stringValue($row, 'expires_at')) <= $now) {
             $this->database->delete($this->table)
@@ -166,7 +166,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
         RememberMeRotationState $rotation,
         UuidInterface $newSessionId,
     ): bool {
-        $now = $this->format($this->now());
+        $now = UtcDateTimeCodec::format($this->now());
         $oldSession = $rotation->previousSessionId->toString();
         $newSession = $newSessionId->toString();
         $affected = $this->database->update($this->table)
@@ -258,7 +258,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             );
         }
 
-        $now = $this->format($this->now());
+        $now = UtcDateTimeCodec::format($this->now());
         $rows = $this->database->select('selector_hash')->withDriver(
                 $this->database->getDriver(DatabaseInterface::WRITE),
                 $this->database->getPrefix(),
@@ -303,7 +303,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             ->where('selector_hash', $selectorHash)
             ->where('subject_uuid', $subject->toString())
             ->where('verifier_hash', '!=', $presentedVerifier)
-            ->where('expires_at', '>', $this->format($now))
+            ->where('expires_at', '>', UtcDateTimeCodec::format($now))
             ->run();
 
         return $affected === 1 ? new RememberMeCompromise($subject) : null;
@@ -352,31 +352,10 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
         return $this->clock->now()->setTimezone(new DateTimeZone('UTC'));
     }
 
-    private function format(DateTimeImmutable $date): string
-    {
-        return $date->setTimezone(new DateTimeZone('UTC'))
-            ->format(self::DATE_FORMAT);
-    }
-
     private function date(string $value): DateTimeImmutable
     {
-        $timezone = new DateTimeZone('UTC');
-
-        foreach (['!Y-m-d H:i:s.u', '!Y-m-d H:i:s'] as $format) {
-            $date = DateTimeImmutable::createFromFormat(
-                $format,
-                $value,
-                $timezone,
-            );
-
-            if ($date instanceof DateTimeImmutable && DateTimeImmutable::getLastErrors() === false) {
-                return $date;
-            }
-        }
-
-        throw new \UnexpectedValueException(
-            'Persisted remember-me timestamp is invalid.',
-        );
+        return UtcDateTimeCodec::parse($value)
+            ?? throw new \UnexpectedValueException('Persisted remember-me timestamp is invalid.');
     }
 
     /** @param array<array-key, mixed> $row */
