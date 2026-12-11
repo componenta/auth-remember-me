@@ -38,7 +38,7 @@ uses the existing session publication compensation.
 ## Version 3 compatibility
 
 Version 3 requires `componenta/auth ^4.0.0`, `componenta/auth-http ^2.0.0`,
-`componenta/auth-session ^2.0.0` and `componenta/auth-session-http ^3.0.0`.
+`componenta/auth-session ^2.0.0` and `componenta/auth-session-http ^4.0`.
 Its browser security contract uses `componenta/http-csrf-middleware ^4.0.0`, which validates
 Origin/Referer on unsafe requests and rejects missing origin metadata by
 default. Upgrade the session HTTP and CSRF packages together; do not disable

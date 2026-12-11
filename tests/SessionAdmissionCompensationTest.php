@@ -58,7 +58,7 @@ final class SessionAdmissionCompensationTest extends TestCase
         $sessions->expects(self::never())->method('create');
         $policies = $this->createMock(AuthSessionPolicyProviderInterface::class);
         $policies->expects(self::never())->method('for');
-        $identities = $this->createMock(\Componenta\Auth\IdentityProviderInterface::class);
+        $identities = $this->createMock(\Componenta\Identity\IdentityProviderInterface::class);
         $identities->expects(self::never())->method('findByUuid');
         $guard = $this->createMock(AuthenticationGuardInterface::class);
         $guard->expects(self::never())->method('check');
@@ -161,7 +161,7 @@ final class SessionAdmissionCompensationTest extends TestCase
                 && $request->getAttribute(AuthSession::class) === null
                 && $request->getAttribute(DeniedReasonInterface::class) instanceof InvalidCredentials
             ))->willReturn(new Response(401));
-        $identities = $this->createStub(\Componenta\Auth\IdentityProviderInterface::class);
+        $identities = $this->createStub(\Componenta\Identity\IdentityProviderInterface::class);
         $identities->method('findByUuid')->willReturn($identity);
         $middleware = new RememberMeSessionMiddleware($remember, new AuthenticatedSessionIssuer($sessions, $policies, new \Componenta\Auth\AuthenticationAdmission($identities, $guard)), $sessions, new SessionCookieTransport(), $metadata);
         try {

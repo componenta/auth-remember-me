@@ -9,9 +9,9 @@ use Componenta\Auth\AuthenticationStrategyInterface;
 use Componenta\Auth\ContextInterface;
 use Componenta\Auth\Denied\InvalidCredentials;
 use Componenta\Auth\Http\CredentialTransportState;
-use Componenta\Auth\IdentityProviderInterface;
 use Componenta\Auth\Session\AuthSessionManagerInterface;
 use Componenta\Auth\Session\RevocationReason;
+use Componenta\Identity\IdentityProviderInterface;
 
 final readonly class RememberMeStrategy implements AuthenticationStrategyInterface
 {
