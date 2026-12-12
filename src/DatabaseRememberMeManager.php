@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace Componenta\Auth\RememberMe;
 
 use Componenta\Clock\UtcDateTimeCodec;
+use Componenta\Database\BatchDelete;
+use Componenta\Database\Row;
 use Componenta\Identity\Uuid;
 use Componenta\Identity\UuidInterface;
 use Cycle\Database\DatabaseInterface;
+use Cycle\Database\Query\DeleteQuery;
+use Cycle\Database\Query\SelectQuery;
 use DateTimeImmutable;
 use DateTimeZone;
 use Psr\Clock\ClockInterface;
@@ -259,29 +263,19 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
         }
 
         $now = UtcDateTimeCodec::format($this->now());
-        $rows = $this->database->select('selector_hash')->withDriver(
-                $this->database->getDriver(DatabaseInterface::WRITE),
-                $this->database->getPrefix(),
-            )
-            ->from($this->table)
-            ->where('expires_at', '<=', $now)
-            ->limit($limit)
-            ->run()
-            ->fetchAll();
-        $hashes = [];
 
-        foreach ($rows as $row) {
-            if (is_array($row) && is_string($row['selector_hash'] ?? null)) {
-                $hashes[] = $row['selector_hash'];
-            }
-        }
+        $expired = static function (SelectQuery|DeleteQuery $query) use ($now): void {
+            $query->where('expires_at', '<=', $now);
+        };
 
-        return $hashes === []
-            ? 0
-            : $this->database->delete($this->table)
-                ->where('selector_hash', 'IN', $hashes)
-                ->where('expires_at', '<=', $now)
-                ->run();
+        return BatchDelete::byStringId(
+            $this->database,
+            $this->table,
+            'selector_hash',
+            $limit,
+            $expired,
+            recheck: $expired,
+        );
     }
 
     /** @param array<array-key, mixed> $row */
@@ -361,28 +355,12 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
     /** @param array<array-key, mixed> $row */
     private static function stringValue(array $row, string $key): string
     {
-        $value = $row[$key] ?? null;
-
-        if (!is_string($value) && !is_int($value)) {
-            throw new \UnexpectedValueException(
-                sprintf('Database column "%s" is invalid.', $key),
-            );
-        }
-
-        return (string) $value;
+        return Row::stringValue($row, $key, 'Database column "%s" is invalid.');
     }
 
     /** @param array<array-key, mixed> $row */
     private static function intValue(array $row, string $key): int
     {
-        $value = $row[$key] ?? null;
-
-        if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
-            throw new \UnexpectedValueException(
-                sprintf('Database column "%s" must be an integer.', $key),
-            );
-        }
-
-        return (int) $value;
+        return Row::intValue($row, $key, 'Database column "%s" must be an integer.');
     }
 }

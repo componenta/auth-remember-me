@@ -10,6 +10,7 @@
         "componenta/auth-session-http": "^4.0",
         "componenta/http-cookie": "^1.0",
         "componenta/clock": "^2.1",
+        "componenta/database-stdlib": "^1.0",
         "componenta/identity": "^1.3",
         "componenta/random-token": "^1.0",
         "cycle/database": "^2.24.0",
