@@ -16,6 +16,18 @@ use PHPUnit\Framework\TestCase;
 
 final class DatabaseRememberMeManagerTest extends TestCase
 {
+    public function testRejectsAQualifiedTableName(): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Remember-me table name is invalid.');
+
+        new DatabaseRememberMeManager($database, $clock, table: 'tenant.grants');
+    }
+
     public function testRotationAndReplayReportSubjectCompromise(): void
     {
         self::requireSqlite();

@@ -7,6 +7,8 @@ namespace Componenta\Auth\RememberMe;
 use Componenta\Clock\UtcDateTimeCodec;
 use Componenta\Database\BatchDelete;
 use Componenta\Database\Row;
+use Componenta\Database\TableName;
+use Componenta\Database\WriterSelect;
 use Componenta\Identity\Uuid;
 use Componenta\Identity\UuidInterface;
 use Cycle\Database\DatabaseInterface;
@@ -26,7 +28,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
         private ClockInterface $clock,
         private string $table = 'auth_remember_me_grants',
     ) {
-        if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/D', $this->table) !== 1) {
+        if (!TableName::isSimple($this->table)) {
             throw new \InvalidArgumentException(
                 'Remember-me table name is invalid.',
             );
@@ -306,10 +308,7 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
     /** @return array<array-key, mixed>|null */
     private function row(string $selectorHash): ?array
     {
-        $row = $this->database->select()->withDriver(
-                $this->database->getDriver(DatabaseInterface::WRITE),
-                $this->database->getPrefix(),
-            )
+        $row = WriterSelect::create($this->database)
             ->from($this->table)
             ->where('selector_hash', $selectorHash)
             ->run()
