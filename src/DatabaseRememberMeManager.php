@@ -287,8 +287,9 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
     ): ?RememberMeCompromise {
         $selectorHash = self::stringValue($row, 'selector_hash');
         $subject = Uuid::fromString(self::stringValue($row, 'subject_uuid'));
+        $expiresAt = $this->date(self::stringValue($row, 'expires_at'));
         $now = $this->now();
-        if ($this->date(self::stringValue($row, 'expires_at')) <= $now) {
+        if ($expiresAt <= $now) {
             return null;
         }
 
@@ -302,7 +303,19 @@ final readonly class DatabaseRememberMeManager implements RememberMeManagerInter
             ->where('expires_at', '>', UtcDateTimeCodec::format($now))
             ->run();
 
-        return $affected === 1 ? new RememberMeCompromise($subject) : null;
+        if ($affected !== 1) {
+            return null;
+        }
+
+        // The DELETE can wait past its bound timestamp. A clock outage
+        // after deletion must not suppress the observed replay.
+        try {
+            $completedAt = $this->now();
+        } catch (\Throwable) {
+            $completedAt = $now;
+        }
+
+        return $expiresAt > $completedAt ? new RememberMeCompromise($subject) : null;
     }
 
     /** @return array<array-key, mixed>|null */

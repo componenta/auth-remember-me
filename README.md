@@ -1,6 +1,6 @@
 # Componenta Auth Remember Me
 
-Rotating persistent convenience grants for Componenta Auth 4.
+Rotating persistent convenience grants for Componenta Auth 5.
 
 Remember-me is deliberately separate from the active authentication session.
 A valid remember grant proves possession of a persistent browser credential,
@@ -37,9 +37,9 @@ uses the existing session publication compensation.
 
 ## Version 3 compatibility
 
-Version 3 requires `componenta/auth ^4.0.0`, `componenta/auth-http ^2.0.0`,
-`componenta/auth-session ^2.0.0` and `componenta/auth-session-http ^4.0`.
-Its browser security contract uses `componenta/http-csrf-middleware ^4.0.0`, which validates
+Version 4 requires `componenta/auth ^5.0`, `componenta/auth-http ^2.2`,
+`componenta/auth-session ^2.1` and `componenta/auth-session-http ^4.0`.
+Its browser security contract uses `componenta/http-csrf-middleware ^4.0.2`, which validates
 Origin/Referer on unsafe requests and rejects missing origin metadata by
 default. Upgrade the session HTTP and CSRF packages together; do not disable
 origin validation to preserve older clients.
@@ -116,4 +116,9 @@ and matches these together with the verifier and expiration snapshot. A late
 or failed completion cancels only the newly written generation. Compromise
 reporting requires a successful conditional deletion of a live grant with a
 mismatching verifier and the observed subject. An expired or already removed
-grant does not trigger another account-wide session revocation.
+grant does not trigger another account-wide session revocation. A grant
+that expires while the conditional deletion waits stays deleted. In that
+case rotation returns `null` without reporting a compromise. The cutoff is the
+completion of the deletion call. If the clock fails at that point, the last
+confirmed live observation stands so the strategy still attempts to revoke
+the subject's sessions. Errors during session revocation propagate.

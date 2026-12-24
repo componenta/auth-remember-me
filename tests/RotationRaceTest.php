@@ -60,6 +60,57 @@ final class RotationRaceTest extends TestCase
         self::assertInstanceOf(RememberMeRotation::class, $manager->rotate($unrelated->credential));
     }
 
+    /** @return iterable<string, array{string, bool}> */
+    public static function replayDelays(): iterable
+    {
+        yield 'still live' => ['+29999999 microseconds', true];
+        yield 'at expiry' => ['+30 seconds', false];
+        yield 'past expiry' => ['+31 seconds', false];
+    }
+
+    #[DataProvider('replayDelays')]
+    public function testReplayOnlyReportsCompromiseIfTheGrantIsLiveAtDeletion(string $delay, bool $live): void
+    {
+        [$database, $driver, $clock] = self::database();
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $subject = $ids->generate();
+        $grant = $manager->create($subject, $ids->generate(), ttlSeconds: 30);
+        $rotation = $manager->rotate($grant->credential);
+        self::assertInstanceOf(RememberMeRotation::class, $rotation);
+        $driver->beforeDelete = static fn() => $clock->advance($delay);
+
+        $result = $manager->rotate($grant->credential);
+
+        if ($live) {
+            self::assertInstanceOf(RememberMeCompromise::class, $result);
+            self::assertTrue($result->subjectId->equals($subject));
+        } else {
+            self::assertNull($result);
+        }
+        $clock->freeze('2030-01-01T00:00:29Z');
+        self::assertNull($manager->rotate($rotation->successorCredential));
+    }
+
+    public function testClockFailureAfterDeletingALiveGrantCannotHideConfirmedReplay(): void
+    {
+        [$database, $driver, $clock] = self::database();
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $subject = $ids->generate();
+        $grant = $manager->create($subject, $ids->generate());
+        $rotation = $manager->rotate($grant->credential);
+        self::assertInstanceOf(RememberMeRotation::class, $rotation);
+        $operationClock = new RotationClock($clock);
+        $driver->beforeDelete = $operationClock->fail(...);
+
+        $result = (new DatabaseRememberMeManager($database, $operationClock))->rotate($grant->credential);
+
+        self::assertInstanceOf(RememberMeCompromise::class, $result);
+        self::assertTrue($subject->equals($result->subjectId));
+        self::assertNull($manager->rotate($rotation->successorCredential));
+    }
+
     public function testClockFailureAfterSuccessfulRotationCancelsOnlyItsGeneration(): void
     {
         [$database, $driver, $clock] = self::database();
@@ -69,28 +120,15 @@ final class RotationRaceTest extends TestCase
         $session = $uuids->generate();
         $grant = $writer->create($subject, $session);
         $other = $writer->create($subject, $session);
-        $failure = new \RuntimeException('Synthetic clock failure.');
-        $operationClock = new class($clock, $failure) implements ClockInterface {
-            public bool $failed = false;
-            public function __construct(private FrozenClock $clock, private \RuntimeException $failure) {}
-            public function now(): \DateTimeImmutable
-            {
-                if ($this->failed) {
-                    throw $this->failure;
-                }
-                return $this->clock->now();
-            }
-        };
-        $driver->afterUpdate = static function () use ($operationClock): void {
-            $operationClock->failed = true;
-        };
+        $operationClock = new RotationClock($clock);
+        $driver->afterUpdate = $operationClock->fail(...);
         $observed = null;
         try {
             (new DatabaseRememberMeManager($database, $operationClock))->rotate($grant->credential);
         } catch (\RuntimeException $exception) {
             $observed = $exception;
         }
-        self::assertSame($failure, $observed);
+        self::assertSame($operationClock->failure, $observed);
         self::assertNull($driver->afterUpdate);
         self::assertSame(1, $database->select()->from('auth_remember_me_grants')->count());
         self::assertNull($writer->rotate($grant->credential));
@@ -114,6 +152,28 @@ final class RotationRaceTest extends TestCase
     }
 }
 
+final class RotationClock implements ClockInterface
+{
+    public readonly \RuntimeException $failure;
+    private bool $failed = false;
+
+    public function __construct(private readonly FrozenClock $clock)
+    {
+        $this->failure = new \RuntimeException('Synthetic clock failure.');
+    }
+
+    public function fail(): void
+    {
+        $this->failed = true;
+    }
+
+    #[\Override]
+    public function now(): \DateTimeImmutable
+    {
+        return $this->failed ? throw $this->failure : $this->clock->now();
+    }
+}
+
 /** Deterministic statement interleaving; not native DB lock contention. */
 final class RememberRotationRaceDriver extends SQLiteDriver
 {
@@ -121,6 +181,7 @@ final class RememberRotationRaceDriver extends SQLiteDriver
     public ?\Closure $beforeDelete = null;
     public ?\Closure $afterUpdate = null;
 
+    /** @param array<array-key, mixed> $parameters */
     #[\Override]
     public function execute(string $query, array $parameters = []): int
     {
