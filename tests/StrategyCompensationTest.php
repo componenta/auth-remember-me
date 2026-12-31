@@ -27,6 +27,28 @@ use RuntimeException;
 
 final class StrategyCompensationTest extends TestCase
 {
+    public function testUnsupportedPayloadAndUnknownGrantAllowAnotherStrategy(): void
+    {
+        $unknown = RememberMeCredential::generate();
+        $remember = $this->createMock(RememberMeManagerInterface::class);
+        $remember->expects(self::once())->method('rotate')->with(self::identicalTo($unknown))->willReturn(null);
+        $sessions = $this->createMock(AuthSessionManagerInterface::class);
+        $sessions->expects(self::never())->method('revokeAll');
+        $strategy = new RememberMeStrategy($remember, $this->createStub(IdentityProviderInterface::class), $sessions);
+        $context = $this->createStub(ContextInterface::class);
+        $unsupported = new \stdClass();
+        $unknownGrant = new RememberMePresentedCredential($unknown);
+
+        self::assertFalse($strategy->supports($unsupported, $context));
+        self::assertTrue($strategy->supports($unknownGrant, $context));
+        foreach ([$unsupported, $unknownGrant] as $payload) {
+            $result = $strategy->attempt($payload, $context);
+
+            self::assertInstanceOf(InvalidCredentials::class, $result->subject);
+            self::assertTrue($result->continueOnFailure);
+        }
+    }
+
     /** @return iterable<string, array{string}> */
     public static function failures(): iterable
     {
@@ -110,6 +132,9 @@ final class StrategyCompensationTest extends TestCase
             self::assertSame($rotation, $result?->state);
             self::assertInstanceOf(RememberMeCookieGrant::class, $result?->transportPayload);
             self::assertSame($successor, $result->transportPayload->credential);
+            self::assertSame($rotation->expiresAt, $result->transportPayload->expiresAt);
+            self::assertSame(['remember_me'], $result->evidence->methods);
+            self::assertSame(['persistent_grant'], $result->evidence->capabilities);
             self::assertFalse($revoked);
             $state->discardQueued();
         } elseif (in_array($mode, ['missing identity', 'mismatched identity'], true)) {

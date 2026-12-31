@@ -12,6 +12,9 @@ use Componenta\Auth\RememberMe\RememberMeRotation;
 use Componenta\Auth\RememberMe\Tests\Support\SqliteDatabaseFixture;
 use Componenta\Clock\FrozenClock;
 use Componenta\Identity\Uuid;
+use Componenta\Identity\UuidFactory;
+use Cycle\Database\DatabaseInterface;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class DatabaseRememberMeManagerTest extends TestCase
@@ -90,6 +93,16 @@ final class DatabaseRememberMeManagerTest extends TestCase
             $grant->credential->validator(),
             $serialized,
         );
+        // Existing grants must remain readable after an update to the storage adapter.
+        self::assertSame(
+            hash('sha256', "componenta-auth-remember-selector-v1\0" . $grant->credential->selector()),
+            $row['selector_hash'],
+        );
+        self::assertSame(
+            hash('sha256', "componenta-auth-remember-validator-v1\0"
+                . $grant->credential->selector() . "\0" . $grant->credential->validator()),
+            $row['verifier_hash'],
+        );
     }
 
     public function testInvalidStoredExpiryCannotAuthorizeRememberMeRotation(): void
@@ -155,6 +168,199 @@ final class DatabaseRememberMeManagerTest extends TestCase
         $manager->revokeGrant($fresh);
         $manager->revokeGrant($fresh);
         self::assertNull($manager->rotate($fresh->credential));
+    }
+
+    public function testCleanupHonorsLimitAndIncludesTheExpiryInstant(): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $subject = $ids->generate();
+        $session = $ids->generate();
+        $manager->create($subject, $session, ttlSeconds: 1);
+        $manager->create($subject, $session, ttlSeconds: 2);
+        $live = $manager->create($subject, $session, ttlSeconds: 3);
+
+        $clock->advance('+2 seconds');
+
+        self::assertSame(1, $manager->cleanup(1));
+        self::assertSame(2, $database->select()->from('auth_remember_me_grants')->count());
+        self::assertSame(1, $manager->cleanup());
+        self::assertSame(0, $manager->cleanup(10_000));
+        self::assertSame(1, $database->select()->from('auth_remember_me_grants')->count());
+        self::assertInstanceOf(RememberMeRotation::class, $manager->rotate($live->credential));
+    }
+
+    public static function invalidCleanupLimits(): iterable
+    {
+        yield 'zero' => [0];
+        yield 'above maximum' => [10_001];
+    }
+
+    #[DataProvider('invalidCleanupLimits')]
+    public function testCleanupRejectsOutOfRangeLimits(int $limit): void
+    {
+        $manager = new DatabaseRememberMeManager(
+            $this->createStub(DatabaseInterface::class),
+            new FrozenClock('2030-01-01T00:00:00Z', 'UTC'),
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Remember-me cleanup limit is out of bounds.');
+        $manager->cleanup($limit);
+    }
+
+    public static function invalidTtls(): iterable
+    {
+        yield 'zero' => [0];
+        yield 'above maximum' => [31_536_001];
+    }
+
+    #[DataProvider('invalidTtls')]
+    public function testCreateRejectsOutOfRangeTtl(int $ttlSeconds): void
+    {
+        $ids = new UuidFactory();
+        $manager = new DatabaseRememberMeManager(
+            $this->createStub(DatabaseInterface::class),
+            new FrozenClock('2030-01-01T00:00:00Z', 'UTC'),
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Remember-me TTL is out of bounds.');
+        $manager->create($ids->generate(), $ids->generate(), $ttlSeconds);
+    }
+
+    public static function supportedLifetimes(): iterable
+    {
+        yield 'default' => [null, 2_592_000];
+        yield 'shortest' => [1, 1];
+        yield 'longest' => [31_536_000, 31_536_000];
+    }
+
+    #[DataProvider('supportedLifetimes')]
+    public function testGrantsExpireAtTheirDeclaredDeadline(?int $ttl, int $seconds): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $subject = $ids->generate();
+        $session = $ids->generate();
+        $grant = $ttl === null ? $manager->create($subject, $session) : $manager->create($subject, $session, $ttl);
+        self::assertSame($seconds, $grant->expiresAt->getTimestamp() - $clock->now()->getTimestamp());
+
+        $clock->freeze($grant->expiresAt);
+
+        self::assertNull($manager->rotate($grant->credential));
+        self::assertSame(0, $database->select()->from('auth_remember_me_grants')->count());
+    }
+
+    public function testDefaultCleanupLeavesTheRemainderForAnotherBatch(): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $subject = $ids->generate()->toString();
+        $session = $ids->generate()->toString();
+
+        for ($index = 1; $index <= 1_001; ++$index) {
+            $database->insert('auth_remember_me_grants')->values([
+                'selector_hash' => sprintf('%064x', $index),
+                'verifier_hash' => str_repeat('a', 64),
+                'subject_uuid' => $subject,
+                'session_uuid' => $session,
+                'generation' => 1,
+                'created_at' => '2029-12-31 23:59:59.000000',
+                'expires_at' => '2030-01-01 00:00:00.000000',
+            ])->run();
+        }
+
+        self::assertSame(1_000, $manager->cleanup());
+        self::assertSame(1, $database->select()->from('auth_remember_me_grants')->count());
+        self::assertSame(1, $manager->cleanup());
+    }
+
+    public function testBindingRetryRequiresTheSameSubjectGenerationAndTargetSession(): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $subject = $ids->generate();
+        $firstSession = $ids->generate();
+        $secondSession = $ids->generate();
+        $grant = $manager->create($subject, $firstSession);
+        $clock->advance('+1 second');
+        $rotation = $manager->rotate($grant->credential);
+        self::assertInstanceOf(RememberMeRotation::class, $rotation);
+        $state = $rotation->state;
+        $row = $database->select()->from('auth_remember_me_grants')->run()->fetch();
+        self::assertSame('2030-01-01 00:00:01.000000', $row['created_at']);
+        self::assertEquals($grant->expiresAt, $state->expiresAt);
+        self::assertTrue($manager->bindRotation($state, $secondSession));
+        self::assertTrue($manager->bindRotation($state, $secondSession));
+        self::assertFalse($manager->bindRotation($state, $ids->generate()));
+        self::assertFalse($manager->bindRotation(new RememberMeRotationState(
+            $ids->generate(), $firstSession, $state->selectorHash, $state->generation, $state->expiresAt,
+        ), $secondSession));
+        self::assertFalse($manager->bindRotation(new RememberMeRotationState(
+            $subject, $firstSession, $state->selectorHash, $state->generation + 1, $state->expiresAt,
+        ), $secondSession));
+        $row = $database->select()->from('auth_remember_me_grants')->run()->fetch();
+        self::assertSame($secondSession->toString(), $row['session_uuid']);
+    }
+
+    public function testRevocationBySubjectPreservesTheExemptSessionAndOtherSubjects(): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $manager = new DatabaseRememberMeManager($database, new FrozenClock('2030-01-01T00:00:00Z', 'UTC'));
+        $ids = new UuidFactory();
+        $subject = $ids->generate();
+        $otherSubject = $ids->generate();
+        $exemptSession = $ids->generate();
+        $removed = $manager->create($subject, $ids->generate());
+        $exempt = $manager->create($subject, $exemptSession);
+        $other = $manager->create($otherSubject, $ids->generate());
+
+        $manager->revokeAllForSubject($subject, $exemptSession);
+
+        self::assertNull($manager->rotate($removed->credential));
+        self::assertSame(2, $database->select()->from('auth_remember_me_grants')->count());
+        self::assertInstanceOf(RememberMeRotation::class, $manager->rotate($exempt->credential));
+
+        $manager->revokeAllForSubject($subject);
+
+        self::assertSame(0, $database->select()->from('auth_remember_me_grants')->where('subject_uuid', $subject->toString())->count());
+        self::assertSame(1, $database->select()->from('auth_remember_me_grants')->count());
+        self::assertInstanceOf(RememberMeRotation::class, $manager->rotate($other->credential));
+    }
+
+    public static function invalidStoredGenerations(): iterable
+    {
+        yield 'zero' => [0];
+        yield 'would overflow on rotation' => [PHP_INT_MAX];
+    }
+
+    #[DataProvider('invalidStoredGenerations')]
+    public function testRotationRejectsInvalidStoredGeneration(int $generation): void
+    {
+        self::requireSqlite();
+        $database = SqliteDatabaseFixture::create();
+        $manager = new DatabaseRememberMeManager($database, new FrozenClock('2030-01-01T00:00:00Z', 'UTC'));
+        $ids = new UuidFactory();
+        $grant = $manager->create($ids->generate(), $ids->generate());
+        $database->update('auth_remember_me_grants')->values(['generation' => $generation])->run();
+
+        $this->expectException(\UnexpectedValueException::class);
+        $this->expectExceptionMessage('Persisted remember-me generation is invalid.');
+        $manager->rotate($grant->credential);
     }
 
     private static function requireSqlite(): void

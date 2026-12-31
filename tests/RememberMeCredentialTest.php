@@ -16,14 +16,8 @@ final class RememberMeCredentialTest extends TestCase
 
         self::assertSame($credential->selector(), $successor->selector());
         self::assertNotSame($credential->validator(), $successor->validator());
-        self::assertStringNotContainsString(
-            $credential->toString(),
-            json_encode($credential->__debugInfo(), JSON_THROW_ON_ERROR),
-        );
-        self::assertStringNotContainsString(
-            $credential->toString(),
-            json_encode($credential, JSON_THROW_ON_ERROR),
-        );
+        self::assertSame(['credential' => '[REDACTED]'], $credential->__debugInfo());
+        self::assertSame('{"credential":"[REDACTED]"}', json_encode($credential, JSON_THROW_ON_ERROR));
         self::assertNotInstanceOf(\Stringable::class, $credential);
     }
 
@@ -42,8 +36,8 @@ final class RememberMeCredentialTest extends TestCase
             try {
                 RememberMeCredential::fromString($value);
                 self::fail('Malformed remember-me credential accepted.');
-            } catch (\InvalidArgumentException) {
-                self::assertTrue(true);
+            } catch (\InvalidArgumentException $exception) {
+                self::assertSame('Remember-me credential is invalid.', $exception->getMessage());
             }
         }
     }

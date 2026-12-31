@@ -17,7 +17,10 @@ use Componenta\Auth\RememberMe\RememberMeRotation;
 use Componenta\Auth\RememberMe\RememberMeCompromise;
 use Componenta\Auth\RememberMe\RememberMeRotationState;
 use Componenta\Auth\Session\AuthSession;
+use Componenta\Auth\Session\AuthSessionManagerInterface;
+use Componenta\Auth\Session\Http\AuthSessionLogoutHandler;
 use Componenta\Auth\Session\Http\LogoutRequestGuard;
+use Componenta\Auth\Session\Http\SessionCookieTransport;
 use Componenta\Auth\Session\SessionCredential;
 use Componenta\Clock\FrozenClock;
 use Componenta\Identity\Uuid;
@@ -34,6 +37,36 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final class RememberMeLogoutHandlerTest extends TestCase
 {
+    public function testSessionLogoutMustShareTheSameRequestGuard(): void
+    {
+        $responses = new Psr17Factory();
+        $sessionLogout = new AuthSessionLogoutHandler(
+            transport: new SessionCookieTransport(),
+            sessions: $this->createStub(AuthSessionManagerInterface::class),
+            responses: $responses,
+        );
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Both logout handlers must share the same request guard.');
+        new RememberMeLogoutHandler(
+            $this->createStub(RememberMeManagerInterface::class),
+            new RememberMeCookieTransport(new FrozenClock('2030-01-01T00:00:00Z', 'UTC')),
+            $sessionLogout,
+            new LogoutRequestGuard($responses),
+        );
+    }
+
+    public function testCustomLogoutMustDeclareItsRequestGuard(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('A logout request guard is required when wrapping a custom session logout handler.');
+        new RememberMeLogoutHandler(
+            $this->createStub(RememberMeManagerInterface::class),
+            new RememberMeCookieTransport(new FrozenClock('2030-01-01T00:00:00Z', 'UTC')),
+            $this->createStub(RequestHandlerInterface::class),
+        );
+    }
+
     public function testLogoutWithoutOriginStopsBeforeAnyRevocation(): void
     {
         $manager = $this->createMock(RememberMeManagerInterface::class);
@@ -97,6 +130,25 @@ final class RememberMeLogoutHandlerTest extends TestCase
             $cookie,
         );
         self::assertStringContainsString('Max-Age=0', $cookie);
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+    }
+
+    public function testLogoutWithoutSessionOrGrantStillClearsTheBrowserCookie(): void
+    {
+        $manager = $this->createMock(RememberMeManagerInterface::class);
+        $manager->expects(self::never())->method('revokeForSession');
+        $manager->expects(self::never())->method('revokeCredential');
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01T00:00:00Z', 'UTC'));
+        $sessionLogout = $this->createMock(RequestHandlerInterface::class);
+        $sessionLogout->expects(self::once())->method('handle')->willReturn(new Response(204));
+        $request = (new ServerRequest('POST', 'https://example.test/logout'))
+            ->withHeader('Origin', 'https://example.test');
+        $handler = new RememberMeLogoutHandler($manager, $transport, $sessionLogout, new LogoutRequestGuard(new Psr17Factory()));
+
+        $response = $handler->handle($request);
+
+        self::assertSame(204, $response->getStatusCode());
+        self::assertStringContainsString('Max-Age=0', $response->getHeaderLine('Set-Cookie'));
         self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
     }
 

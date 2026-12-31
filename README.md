@@ -6,6 +6,8 @@ Remember-me is deliberately separate from the active authentication session.
 A valid remember grant proves possession of a persistent browser credential,
 then creates a fresh non-persistent `AuthSession`.
 
+The database manager requires `cycle/database ^2.24.2`.
+
 Security properties:
 
 - selector + validator credentials with rotating validators;

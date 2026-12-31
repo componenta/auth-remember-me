@@ -154,6 +154,15 @@ final class RememberMeCookieTransportTest extends TestCase
         ));
     }
 
+    public function testRejectsUnsupportedPayload(): void
+    {
+        $transport = new RememberMeCookieTransport(new FrozenClock('2030-01-01', 'UTC'));
+
+        $this->expectException(TransportException::class);
+        $this->expectExceptionMessage('Remember-me cookie transport received an unsupported payload.');
+        $transport->store(new ServerRequest('GET', '/'), new Response(), new \stdClass());
+    }
+
     public function testLifetimeArithmeticRejectsOverflowBeforeCookieSerialization(): void
     {
         $clock = new class implements \Psr\Clock\ClockInterface {
@@ -168,5 +177,16 @@ final class RememberMeCookieTransportTest extends TestCase
             RememberMeCredential::generate(),
             new DateTimeImmutable('@1'),
         ));
+    }
+
+    public function testLifetimeArithmeticAcceptsTheLargestRepresentableMaxAge(): void
+    {
+        $clock = new FrozenClock(new DateTimeImmutable('@' . (PHP_INT_MIN + 2)), 'UTC');
+        $transport = new RememberMeCookieTransport($clock);
+        $grant = new RememberMeCookieGrant(RememberMeCredential::generate(), new DateTimeImmutable('@1'));
+
+        $response = $transport->store(new ServerRequest('GET', '/'), new Response(), $grant);
+
+        self::assertStringContainsString('Max-Age=' . PHP_INT_MAX, $response->getHeaderLine('Set-Cookie'));
     }
 }

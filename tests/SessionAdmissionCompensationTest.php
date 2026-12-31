@@ -37,6 +37,7 @@ final class SessionAdmissionCompensationTest extends TestCase
         yield 'missing identity' => ['missing'];
         yield 'mismatched subject' => ['foreign'];
         yield 'terminally cleared transport' => ['cleared'];
+        yield 'missing transport state' => ['no transport'];
     }
 
     #[DataProvider('invalidRestorationContexts')]
@@ -74,8 +75,10 @@ final class SessionAdmissionCompensationTest extends TestCase
             $state->clear($storage);
         }
         $request = (new ServerRequest('GET', 'https://example.test/'))
-            ->withAttribute(RememberMeRotationState::class, $rotation)
-            ->withAttribute(CredentialTransportState::class, $state);
+            ->withAttribute(RememberMeRotationState::class, $rotation);
+        if ($mode !== 'no transport') {
+            $request = $request->withAttribute(CredentialTransportState::class, $state);
+        }
         if ($mode !== 'missing') {
             $request = $request->withAttribute(IdentityInterface::class, $identity);
         }
@@ -98,13 +101,41 @@ final class SessionAdmissionCompensationTest extends TestCase
 
         self::assertInstanceOf(\LogicException::class, $caught);
         self::assertSame('Remember-me session issuance requires matching identity and active transport state.', $caught->getMessage());
-        self::assertSame(1, $discarded);
-        if ($mode === 'cleared') {
+        if ($mode === 'no transport') {
+            self::assertSame(0, $discarded);
+        } elseif ($mode === 'cleared') {
+            self::assertSame(1, $discarded);
             self::assertTrue($state->cleared);
         } else {
+            self::assertSame(1, $discarded);
             self::assertTrue($state->empty);
             self::assertSame('', $state->apply($request, new Response())->getHeaderLine('Set-Cookie'));
         }
+    }
+
+    public function testRequestWithoutARotationIsForwardedUnchanged(): void
+    {
+        $remember = $this->createMock(RememberMeManagerInterface::class);
+        $remember->expects(self::never())->method('bindRotation');
+        $remember->expects(self::never())->method('revokeRotation');
+        $sessions = $this->createStub(AuthSessionManagerInterface::class);
+        $metadata = $this->createMock(SessionMetadataExtractorInterface::class);
+        $metadata->expects(self::never())->method('extract');
+        $issuer = new AuthenticatedSessionIssuer(
+            $sessions,
+            $this->createStub(AuthSessionPolicyProviderInterface::class),
+            new \Componenta\Auth\AuthenticationAdmission(
+                $this->createStub(\Componenta\Identity\IdentityProviderInterface::class),
+                $this->createStub(AuthenticationGuardInterface::class),
+            ),
+        );
+        $middleware = new RememberMeSessionMiddleware($remember, $issuer, $sessions, new SessionCookieTransport(), $metadata);
+        $request = new ServerRequest('GET', 'https://example.test/');
+        $response = new Response(204);
+        $next = $this->createMock(RequestHandlerInterface::class);
+        $next->expects(self::once())->method('handle')->with(self::identicalTo($request))->willReturn($response);
+
+        self::assertSame($response, $middleware->process($request, $next));
     }
 
     public static function failures(): iterable
@@ -143,8 +174,14 @@ final class SessionAdmissionCompensationTest extends TestCase
         $storage->expects(self::never())->method('store');
         $state = new CredentialTransportState();
         $state->queue($storage, new \stdClass());
-        $discarded = false;
-        $state->onDiscard(static function () use (&$discarded): void { $discarded = true; });
+        $discarded = [];
+        $state->onDiscard(static function () use ($state, $storage, &$discarded): void {
+            $discarded[] = 'initial';
+            $state->onDiscard(static function () use (&$discarded): void {
+                $discarded[] = 'registered during cleanup';
+            });
+            $state->queue($storage, new \stdClass());
+        });
         $metadata = $this->createStub(SessionMetadataExtractorInterface::class);
         $metadata->method('extract')->willReturn([]);
         $request = (new ServerRequest('GET', 'https://example.com/'))
@@ -172,7 +209,7 @@ final class SessionAdmissionCompensationTest extends TestCase
             self::assertTrue($throws || $revocationThrows);
             self::assertSame($revocationThrows ? 'Revocation store unavailable.' : 'Admission store unavailable.', $exception->getMessage());
         }
-        self::assertTrue($discarded);
+        self::assertSame(['initial', 'registered during cleanup'], $discarded);
         self::assertTrue($state->empty);
         self::assertSame('', $state->apply($request, new Response())->getHeaderLine('Set-Cookie'));
     }

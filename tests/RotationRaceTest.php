@@ -135,6 +135,20 @@ final class RotationRaceTest extends TestCase
         self::assertInstanceOf(RememberMeRotation::class, $writer->rotate($other->credential));
     }
 
+    public function testRotationCannotRestoreGrantRemovedByConcurrentLogout(): void
+    {
+        [$database, $driver, $clock] = self::database();
+        $manager = new DatabaseRememberMeManager($database, $clock);
+        $ids = new UuidFactory();
+        $session = $ids->generate();
+        $grant = $manager->create($ids->generate(), $session);
+        $driver->beforeUpdate = static fn () => $manager->revokeForSession($session);
+
+        self::assertNull($manager->rotate($grant->credential));
+        self::assertNull($driver->beforeUpdate);
+        self::assertSame(0, $database->select()->from('auth_remember_me_grants')->count());
+    }
+
     /** @return array{Database, RememberRotationRaceDriver, FrozenClock} */
     private static function database(): array
     {
