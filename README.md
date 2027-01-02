@@ -1,5 +1,35 @@
 # Componenta Auth Remember Me
 
+## Revoke browser access together
+
+With componenta/auth-session ^2.2 and componenta/auth-session-http ^4.3, use a single writer transaction and the same owner lock for revoke, restore, rotation, binding and issuance. Run the following adapter inside AuthSessionRevokeHandler's transaction. Any storage error must escape and roll back both updates.
+
+```php
+use Componenta\Auth\RememberMe\RememberMeManagerInterface;
+use Componenta\Auth\Session\{OwnedSessionRevokerInterface, RevocationReason};
+use Componenta\Identity\UuidInterface;
+
+$owned = new readonly class($sessions, $remember) implements OwnedSessionRevokerInterface {
+    public function __construct(
+        private OwnedSessionRevokerInterface $sessions,
+        private RememberMeManagerInterface $remember,
+    ) {}
+
+    public function revokeOwned(UuidInterface $subjectId, UuidInterface $sessionId, RevocationReason $reason): bool
+    {
+        if (!$this->sessions->revokeOwned($subjectId, $sessionId, $reason)) {
+            return false;
+        }
+        $this->remember->revokeForSession($sessionId);
+        return true;
+    }
+};
+```
+
+For grouped revocation decorate the manager's revokeAll method. Call `$sessions->revokeAll($subjectId, $exceptSessionId, $reason)` and `$remember->revokeAllForSubject($subjectId, $exceptSessionId)` under the same lock. Only the server may supply the current UUID as the exception. Use null for all sessions, recovery, password change, factor replacement or disabling an account. Pass both transports to `new SessionSignOut($sessionCookie, $rememberCookie)`. Apply queued removals after commit. For ordinary logout wrap AuthSessionLogoutHandler in RememberMeLogoutHandler so even an expired session can clear the presented persistent credential.
+
+For separate stores block restoration and new issuance first, record a durable operation ID and retry only incomplete steps before unblocking. Do not return success until every required revocation is durable.
+
 Rotating persistent convenience grants for Componenta Auth 5.
 
 Remember-me is deliberately separate from the active authentication session.

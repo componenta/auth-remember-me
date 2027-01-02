@@ -40,6 +40,43 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final class LogoutLifecycleTest extends TestCase
 {
+    public function testOwnerRevocationCommitsBothRecordsOrNeither(): void
+    {
+        self::requireSqlite();
+        $clock = new FrozenClock('2030-01-01T00:00:00Z', 'UTC');
+        $uuids = new UuidFactory();
+        $owner = $uuids->generate();
+        $database = SqliteDatabaseFixture::create();
+        $sourceFile = (new \ReflectionClass(DatabaseAuthSessionManager::class))->getFileName();
+        self::assertIsString($sourceFile);
+        $schema = file_get_contents(dirname($sourceFile, 2) . '/resources/schema/sqlite.sql');
+        self::assertIsString($schema);
+        foreach (array_filter(array_map('trim', explode(';', $schema))) as $sql) {
+            $database->execute($sql);
+        }
+        $sessions = new DatabaseAuthSessionManager(
+            $database, $uuids, $clock,
+            new CredentialKeyring('test', ['test' => str_repeat('k', 32)]),
+        );
+        $remember = new DatabaseRememberMeManager($database, $clock);
+        $session = $sessions->create($owner, RememberMeEvidence::create(), new AuthSessionPolicy(600, 3600));
+        $grant = $remember->create($owner, $session->session->uuid);
+        $database->begin();
+        self::assertTrue($sessions->revokeOwned($owner, $grant->sessionId, RevocationReason::UserRequested));
+        $remember->revokeForSession($grant->sessionId);
+        $database->rollback();
+        self::assertNotNull($sessions->resume($session->credential));
+        $database->begin();
+        self::assertInstanceOf(RememberMeRotation::class, $remember->rotate($grant->credential));
+        $database->rollback();
+        $database->transaction(static function () use ($sessions, $owner, $grant, $remember): void {
+            self::assertTrue($sessions->revokeOwned($owner, $grant->sessionId, RevocationReason::UserRequested));
+            $remember->revokeForSession($grant->sessionId);
+        });
+        self::assertNull($sessions->resume($session->credential));
+        self::assertNull($remember->rotate($grant->credential));
+    }
+
     public static function incomingSession(): iterable
     {
         yield 'no session cookie' => [false];
